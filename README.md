@@ -262,6 +262,19 @@ The target
 [`RolePanel.setUserID`](https://github.com/idempiere/idempiere/blob/52f318f308e011b936ac0b12352fc989d8bc03a4/org.adempiere.ui.zk/WEB-INF/src/org/adempiere/webui/panel/RolePanel.java#L848-L859)
 also resets the user context by name during role selection.
 
+For the same target revision, [`MUserRoles.beforeSave` and `beforeDelete`](https://github.com/idempiere/idempiere/blob/52f318f308e011b936ac0b12352fc989d8bc03a4/org.adempiere.base/src/org/compiere/model/MUserRoles.java#L138-L179)
+enforce role-template and advanced-role restrictions. Synchronization must not
+bypass these checks and the model lifecycle by directly updating
+`AD_User_Roles`; it must also distinguish sync-owned assignments from manual
+assignments and emergency access.
+
+[`MRole.get`](https://github.com/idempiere/idempiere/blob/52f318f308e011b936ac0b12352fc989d8bc03a4/org.adempiere.base/src/org/compiere/model/MRole.java#L147-L189)
+retains role objects by role and user, and the shown reload path does not check
+the current `AD_User_Roles` assignment. Removing an assignment or clearing the
+role cache alone is therefore not evidence that an existing session is denied.
+The relevant access paths need explicit enforcement and testing, including
+in-flight work and multiple nodes.
+
 `BoundRoleRepository` is an experimental Web UI role-assignment lookup scoped
 to the binding's tenant/object/user IDs and the exact role and Client. It
 checks active records, authentication types, role type and organization access
@@ -297,10 +310,13 @@ policy is connected to iDempiere. Do not use it to control production access.
 
 ## Decisions and blockers
 
-The iDempiere topology, exact version/patches, enabled access channels, intended
-Client and managed roles, trusted identity provisioning procedure, Graph permission
-model, emergency access controls, and isolated test environment are not specified.
-No authenticated mapping or complete session-enforcement path has been implemented
-or demonstrated. These are release blockers, not configuration defaults. Obtain
-the owner's decisions and a safe test environment before implementation or deployment;
+The production topology and patches, enabled access channels, intended Client
+and managed roles, trusted identity provisioning procedure, Graph permission
+model, and emergency access controls remain unspecified. An isolated environment
+was used for the target 2026-03-09 build, but it does not establish production
+compatibility.
+No authenticated identity mapping or complete session-enforcement path has been
+integrated into iDempiere or demonstrated there. These are release blockers, not
+configuration defaults. Obtain
+the owner's decisions and verify the complete integration before deployment;
 do not expose real values in issues, logs, source control, or examples.

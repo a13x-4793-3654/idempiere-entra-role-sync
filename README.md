@@ -186,10 +186,19 @@ deactivated. The lookup excludes inactive bindings, users and Clients.
 The schema and lookup were tested against PostgreSQL using simulated
 `AD_User` and `AD_Client` tables, and separately using the two table definitions
 extracted from the target image's sample database dump with added primary keys.
-The tests used synthetic rows and the JDBC driver bundled with that image. A full
-sample-database restore failed on an operator definition, so these tests did not
-exercise the complete schema, triggers or application. The files are not an
-iDempiere migration or plugin. The caller must supply
+The tests used synthetic rows and the JDBC driver bundled with that image.
+The original sample-database restore failed on an operator definition in
+PostgreSQL 16. In a separate disposable database, a test-only copy of the dump
+was adjusted by removing four operator commutator declarations; the modified
+sample restored, the binding table was created, and an active sample user's
+binding and deactivation were checked within a rolled-back transaction. The
+image's migration and build-signing steps were then run against that disposable
+database, and the Web UI responded. A database role granted only `SELECT` on
+the binding table could read a synthetic binding but could not update it.
+These checks do not validate the modified operators, a completed login, or
+authorization enforcement in the running application.
+
+The files are not an iDempiere migration or plugin. The caller must supply
 claims validated by a trusted authentication flow. No authorization path
 currently uses this lookup; changes to a binding also do not invalidate the
 experimental gate's cache or an existing session. Database permissions,

@@ -1,6 +1,6 @@
 # iDempiere Entra role synchronization
 
-## Status: investigation only — not implemented
+## Status: experimental policy only — integration not implemented
 
 **Do not deploy this repository to control access.** It contains no synchronization,
 authorization enforcement, or session revocation implementation. SSO alone does not
@@ -140,6 +140,40 @@ synchronization are not implemented; active-session and other privileged access
 paths have not been proven to enforce revocation; and the independent emergency
 path has not been established. Until these are addressed, the security risk
 remains high and this project must not be used for access control.
+
+### Experimental administrative access policy
+
+`experimental/` contains a standalone policy prototype and focused tests. It
+models separate system and Client administrator groups, rejects mismatched
+identities and role/Client pairs, and requires a fresh membership result at least
+every five minutes when its `authorize` method is called. Membership errors,
+unexpected group IDs, and results taking five minutes or longer do not grant
+access. Cached results may continue to grant access until the next check; this
+interval is not a guarantee of how quickly Entra reports a removal.
+
+This code is **not integrated into iDempiere** and does not update roles, run a
+background job, authenticate a user, call Microsoft Graph, or interrupt an
+existing session. Its caller would have to provide a verified, unique
+tenant/object/user binding, an authenticated and complete membership source with
+bounded network timeouts, and enforce every privileged operation. A missing or
+failed check must not fall through to a different authorization path. The code
+and its simulated tests do not establish any of these prerequisites or protect
+production access.
+
+Run the test with Java 17 or newer from the repository root, for example in
+PowerShell:
+
+```powershell
+$out = Join-Path $env:TEMP "idempiere-entra-policy-test"
+New-Item -ItemType Directory -Force $out | Out-Null
+javac --release 17 -Xlint:all -Werror -d $out `
+  experimental\src\main\java\org\idempiere\entrasync\AdministrativeAccessGate.java `
+  experimental\src\test\java\org\idempiere\entrasync\AdministrativeAccessGateTest.java
+if ($LASTEXITCODE -eq 0) { java -cp $out org.idempiere.entrasync.AdministrativeAccessGateTest }
+```
+
+The test uses only simulated identities, membership and time; it does not contact
+Entra or iDempiere.
 
 ## Decisions and blockers
 

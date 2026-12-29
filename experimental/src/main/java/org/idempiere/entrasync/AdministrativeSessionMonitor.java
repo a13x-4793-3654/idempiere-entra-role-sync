@@ -99,10 +99,20 @@ public final class AdministrativeSessionMonitor implements AutoCloseable {
         if (connection.isClosed() || connection.getAutoCommit()) {
             throw new SQLException("An open non-autocommit transaction is required");
         }
+        runCommitUnderLocalMonitor(connection::commit);
+    }
+
+    @FunctionalInterface
+    interface CommitAction {
+        void commit() throws SQLException;
+    }
+
+    synchronized void runCommitUnderLocalMonitor(CommitAction action) throws SQLException {
+        Objects.requireNonNull(action, "action");
         if (!authorize()) {
             throw new SecurityException("Managed transaction commit denied");
         }
-        connection.commit();
+        action.commit();
     }
 
     private void refresh() {

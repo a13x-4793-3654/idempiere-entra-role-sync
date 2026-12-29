@@ -42,11 +42,14 @@ import org.compiere.util.Env;
 import org.compiere.util.Ini;
 import org.compiere.util.KeyNamePair;
 import org.compiere.util.Login;
+import org.compiere.util.Trx;
+import org.compiere.util.TrxEventListener;
 import org.idempiere.entrasync.AdministrativeAccessGate;
 import org.idempiere.entrasync.AdministrativeSessionMonitor;
 import org.idempiere.entrasync.BoundLoginValidator;
 import org.idempiere.entrasync.EntraLoginCoordinator;
 import org.idempiere.entrasync.ManagedWebSessionFilter;
+import org.idempiere.entrasync.ManagedTrxCommit;
 import org.idempiere.entrasync.VerifiedWebIdentity;
 import org.eclipse.jetty.ee8.servlet.FilterHolder;
 import org.eclipse.jetty.ee8.servlet.ServletContextHandler;
@@ -199,10 +202,92 @@ public final class LoginRoleSelectionLab {
             checkWebSessionFilter(principal.get(), gate, membership);
             membership.set(Set.of(clientGroup));
             checkJettySession(principal.get(), gate, membership);
+            membership.set(Set.of(clientGroup));
+            checkTargetTrxCommit(principal.get(), gate, membership);
             System.out.println("TARGET_LOGIN_VALIDATION_HOOK_PASS");
         } finally {
             ServerContext.dispose();
         }
+    }
+
+    @SuppressWarnings("removal")
+    private static void checkTargetTrxCommit(EntraLoginCoordinator.Principal principal,
+            AdministrativeAccessGate gate, AtomicReference<Set<UUID>> membership) throws Exception {
+        var scheduler = new ManualScheduler();
+        var events = new AtomicInteger();
+        try (var monitor = new AdministrativeSessionMonitor(
+                gate, principal.identity(), 20, 40, scheduler, System::nanoTime)) {
+            scheduler.runRefresh();
+            try (Connection connection = open()) {
+                Trx trx = Trx.get("guarded-commit-" + UUID.randomUUID(), true, connection);
+                trx.start();
+                trx.addTrxEventListener(new TrxEventListener() {
+                    @Override public void afterCommit(Trx ignored, boolean success) {
+                        if (success) events.incrementAndGet();
+                    }
+                    @Override public void afterRollback(Trx ignored, boolean success) { }
+                    @Override public void afterClose(Trx ignored) { }
+                });
+                try {
+                    try (var statement = connection.createStatement()) {
+                        statement.executeUpdate("INSERT INTO adempiere.inflight_fixture VALUES (3)");
+                    }
+                    ManagedTrxCommit.commit(monitor, trx);
+                } finally {
+                    trx.close();
+                }
+            }
+            try (Connection connection = open()) {
+                Trx trx = Trx.get("guarded-denial-" + UUID.randomUUID(), true, connection);
+                trx.start();
+                try {
+                    try (var statement = connection.createStatement()) {
+                        statement.executeUpdate("INSERT INTO adempiere.inflight_fixture VALUES (4)");
+                    }
+                    membership.set(Set.of());
+                    scheduler.runRefresh();
+                    try {
+                        ManagedTrxCommit.commit(monitor, trx);
+                        throw new AssertionError("Revoked target transaction committed");
+                    } catch (SecurityException expected) {
+                        if (!trx.rollback(true)) throw new AssertionError("Target rollback failed");
+                    }
+                } finally {
+                    trx.close();
+                }
+            }
+            try (Connection connection = open()) {
+                Trx trx = Trx.get("guarded-close-bypass-" + UUID.randomUUID(), true, connection);
+                trx.start();
+                try {
+                    try (var statement = connection.createStatement()) {
+                        statement.executeUpdate("INSERT INTO adempiere.inflight_fixture VALUES (5)");
+                    }
+                    try {
+                        ManagedTrxCommit.commit(monitor, trx);
+                        throw new AssertionError("Revoked target transaction committed");
+                    } catch (SecurityException expected) {
+                        // Deliberately omit rollback to characterize the target close behavior.
+                    }
+                } finally {
+                    trx.close();
+                }
+            }
+            try (Connection connection = open(); var statement = connection.createStatement();
+                    var result = statement.executeQuery(
+                            "SELECT count(*) FILTER (WHERE id=3), count(*) FILTER (WHERE id=4),"
+                                    + " count(*) FILTER (WHERE id=5)"
+                                    + " FROM adempiere.inflight_fixture")) {
+                if (!result.next() || result.getInt(1) != 1 || result.getInt(2) != 0
+                        || result.getInt(3) != 1 || events.get() != 1) {
+                    throw new AssertionError("Unexpected target transaction or event result");
+                }
+            }
+        } finally {
+            scheduler.shutdownNow();
+        }
+        System.out.println("TARGET_TRX_GUARDED_COMMIT_AND_REVOCATION_PASS");
+        System.out.println("TARGET_TRX_CLOSE_BYPASSED_GUARD_AND_COMMITTED");
     }
 
     private static void checkJettySession(EntraLoginCoordinator.Principal principal,

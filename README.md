@@ -2,10 +2,10 @@
 
 ## Status: experimental components only — integration not implemented
 
-**Do not deploy this repository to control access.** It contains no synchronization,
-authorization enforcement, or session revocation implementation. SSO alone does not
-satisfy the requirements below. No production iDempiere or Entra environment was
-accessed, configured, or changed.
+**Do not deploy this repository to control access.** No synchronization,
+authorization enforcement, or session revocation is integrated into iDempiere.
+SSO alone does not satisfy the requirements below. No production iDempiere or
+Entra environment was accessed, configured, or changed.
 
 The public repository deliberately contains no actual tenant, application, group,
 user, server, or credential values. Backup implementation and creation of an initial
@@ -274,6 +274,46 @@ the current `AD_User_Roles` assignment. Removing an assignment or clearing the
 role cache alone is therefore not evidence that an existing session is denied.
 The relevant access paths need explicit enforcement and testing, including
 in-flight work and multiple nodes.
+The target [`SSOWebUIFilter`](https://github.com/idempiere/idempiere/blob/52f318f308e011b936ac0b12352fc989d8bc03a4/org.adempiere.ui.zk/WEB-INF/src/org/adempiere/webui/sso/filter/SSOWebUIFilter.java)
+passes ping and resource requests through before consulting the provider. When
+`isAuthenticated` returns false, some paths also continue without invalidating
+the existing session. Implementing that provider method alone is not session
+revocation.
+
+`experimental/idempiere` contains an unconnected target-version role mutation
+experiment, not an installable plugin. It uses `MUserRoles.saveEx` in a single
+iDempiere transaction, tracks assignments it created in the experimental
+ownership table, and refuses to take over existing manual assignments or a
+changed group mapping. An unavailable membership lookup disables only owned
+assignments; a conflict or transaction failure is reported and may leave
+assignments unchanged. A failure during an after-commit callback can instead
+occur after the database change committed; callers must reconcile state before
+retrying. The caller must be a separately authenticated system actor with an
+active advanced-role assignment.
+
+The experiment serializes checks for a binding with a database lock, including
+the bounded membership request, so delayed checks cannot overwrite a newer
+result. This holds database locks during network I/O; source timeouts, lock
+contention, monitoring, database permissions and recovery require further
+design. In the isolated OSGi background-thread test, different actors shared
+the default environment context; the synchronizer rejected the changed
+context. These checks cannot detect a context that changes and changes back
+between checks, so they do not establish safe concurrency. A real scheduler
+needs a verified isolated context per worker. The ownership table must not be
+writable by untrusted users, and neither it nor the Java code supplies the
+missing login and per-operation authorization
+hooks. In particular, changing or disabling assignments does not stop existing
+sessions, API requests, jobs or in-flight transactions. Do not apply the SQL
+or enable this experiment in production.
+
+The test bundle in `experimental/idempiere/src/test` is for the disposable
+target-build sample database only. It exercises grants, group removal,
+membership failure and interruption, inactive bindings, concurrent checks,
+manual-assignment conflicts and actor authorization using the target
+`MUserRoles` model. The isolated sample seed required compatibility changes to
+four operator declarations before migration to build `13.0.0.202603090043`.
+These checks do not demonstrate authentication, live session revocation,
+emergency access or interoperability with a real Entra tenant.
 
 `BoundRoleRepository` is an experimental Web UI role-assignment lookup scoped
 to the binding's tenant/object/user IDs and the exact role and Client. It

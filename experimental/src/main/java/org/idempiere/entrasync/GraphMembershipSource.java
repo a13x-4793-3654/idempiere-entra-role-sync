@@ -111,7 +111,46 @@ public final class GraphMembershipSource implements AdministrativeAccessGate.Mem
                 .timeout(timeout).header("Authorization", "Bearer " + token)
                 .header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8)).build());
-        return parseMembership(response, requested);
+        Set<UUID> memberships = parseMembership(response, requested);
+        String account = send(HttpRequest.newBuilder(base.resolve(
+                "users/" + identity.objectId() + "?$select=id,accountEnabled"))
+                .timeout(timeout).header("Authorization", "Bearer " + token).GET().build());
+        validateEnabledUser(account, identity.objectId());
+        return memberships;
+    }
+
+    private static void validateEnabledUser(String json, UUID expected) throws IOException {
+        boolean idSeen = false;
+        boolean enabled = false;
+        Set<String> names = new HashSet<>();
+        try (JsonReader reader = reader(json)) {
+            reader.beginObject();
+            while (reader.hasNext()) {
+                String name = reader.nextName();
+                if (!names.add(name)) {
+                    throw new IOException("Invalid Graph user response");
+                }
+                switch (name) {
+                    case "id":
+                        idSeen = expected.equals(readId(reader));
+                        break;
+                    case "accountEnabled":
+                        if (reader.peek() != JsonToken.BOOLEAN) {
+                            throw new IOException("Invalid Graph user response");
+                        }
+                        enabled = reader.nextBoolean();
+                        break;
+                    default:
+                        reader.skipValue();
+                }
+            }
+            reader.endObject();
+            if (reader.peek() != JsonToken.END_DOCUMENT || !idSeen || !enabled) {
+                throw new IOException("Graph account unavailable or disabled");
+            }
+        } catch (IllegalStateException | NumberFormatException e) {
+            throw new IOException("Invalid Graph user response");
+        }
     }
 
     private String send(HttpRequest request) throws IOException, InterruptedException {

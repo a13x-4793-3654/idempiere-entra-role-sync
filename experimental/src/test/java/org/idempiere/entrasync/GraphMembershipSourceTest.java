@@ -54,6 +54,8 @@ public final class GraphMembershipSourceTest {
         server.setExecutor(executor);
         AtomicReference<String> mode = new AtomicReference<>("valid");
         AtomicReference<String> membership = new AtomicReference<>("{\"value\":[]}");
+        AtomicReference<String> account = new AtomicReference<>(
+                "{\"id\":\"" + USER + "\",\"accountEnabled\":true}");
         AtomicInteger requests = new AtomicInteger();
         server.createContext("/v1.0/", exchange -> {
             String scenario = mode.get();
@@ -112,6 +114,10 @@ public final class GraphMembershipSourceTest {
                     } else {
                         reply(exchange, 200, membership.get());
                     }
+                } else if (requestPath.equals("/v1.0/users/" + USER)
+                        && "GET".equals(exchange.getRequestMethod())
+                        && "$select=id,accountEnabled".equals(exchange.getRequestURI().getQuery())) {
+                    reply(exchange, 200, account.get());
                 } else {
                     reply(exchange, 404, "{}");
                 }
@@ -150,6 +156,24 @@ public final class GraphMembershipSourceTest {
             equal(gate.authorize(IDENTITY, 20, 0),
                     AdministrativeAccessGate.Decision.MEMBERSHIP_UNAVAILABLE);
             mode.set("valid");
+
+            membership.set("{\"value\":[\"" + SYSTEM_GROUP + "\"]}");
+            account.set("{\"id\":\"" + USER + "\",\"accountEnabled\":false}");
+            clock.set(Duration.ofMinutes(15).toNanos());
+            equal(gate.authorize(IDENTITY, 20, 0),
+                    AdministrativeAccessGate.Decision.MEMBERSHIP_UNAVAILABLE);
+            for (String invalid : new String[] {
+                    "{}", "{\"id\":\"" + USER + "\"}",
+                    "{\"id\":\"" + USER + "\",\"accountEnabled\":null}",
+                    "{\"id\":\"" + USER + "\",\"accountEnabled\":\"true\"}",
+                    "{\"id\":\"" + OTHER + "\",\"accountEnabled\":true}",
+                    "{\"id\":\"" + USER + "\",\"accountEnabled\":true,\"accountEnabled\":true}",
+                    "{\"id\":\"" + USER + "\",\"accountEnabled\":true} trailing"
+            }) {
+                account.set(invalid);
+                expectFailure(() -> source.check(IDENTITY, GROUPS));
+            }
+            account.set("{\"id\":\"" + USER + "\",\"accountEnabled\":true}");
 
             int before = requests.get();
             expectFailure(() -> source.check(new AdministrativeAccessGate.Identity(OTHER, USER, 10), GROUPS));

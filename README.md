@@ -240,7 +240,9 @@ database or any actual authorization path.
 `GraphMembershipSource` can issue Graph group-property and `checkMemberGroups`
 requests using a bearer token supplied by a caller. It only targets the global
 Graph endpoint, rejects redirects, bounds response size and request duration, and
-requires two distinct, non-dynamic security groups. Nested membership is
+requires an enabled account and two distinct, non-dynamic security groups.
+An unavailable, disabled, malformed or mismatched account response fails closed.
+Nested membership is
 transitive. It rejects hidden-membership and unsupported group types; a missing
 or malformed response and HTTP failures do not grant access. A membership omitted
 from the response is denied, but Graph can omit groups the application cannot
@@ -248,10 +250,11 @@ evaluate, so omission alone is not proof of non-membership.
 
 The client uses Gson from the target image. A mock HTTPS service exercised the
 client and simulated an outage at the five-minute recheck; no actual Entra
-tenant was contacted. The client does **not** obtain credentials, validate
-login claims or check whether an Entra user account is enabled. Its caller must
+tenant was contacted. The client does **not** obtain credentials or validate
+login claims. Its caller must
 provide a bounded, tenant-specific authenticated token provider and establish
-the necessary least-privilege Graph permissions. Neither the client nor the
+the necessary least-privilege Graph permissions, including permission to read
+the user's `accountEnabled` property. Neither the client nor the
 policy is connected to iDempiere. Do not use it to control production access.
 
 ## Decisions and blockers

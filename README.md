@@ -146,12 +146,24 @@ checks it explicitly.
 
 The experimental binding repository can look up an unexpired result from this
 verifier. Neither is connected to the provider, callback or iDempiere. In
-particular the verifier does not initiate OIDC, generate and consume
-server-side state and nonce, validate UserInfo, or prevent callback replay.
+particular the verifier does not initiate OIDC or validate UserInfo.
 The pinned JWKS retriever rejects redirects and bounds response size and total
 request time; tests use a local mock HTTPS endpoint. Actual Entra JWKS responses,
 key rotation and interoperability have not been verified. This is not a
 complete login implementation and must not be enabled in production.
+
+`OidcTransactionRepository` experimentally generates random state, nonce and
+an S256 PKCE verifier, stores only hashes of the state and browser session ID,
+and atomically consumes the matching PostgreSQL row before verification. The
+nonce and PKCE verifier are stored in the database and must be protected. A replacement login attempt
+invalidates the prior unconsumed attempt. Tests covered expiration, replay and
+two concurrent callbacks on separate database connections. This is not wired
+to the servlet: a future caller must obtain the session ID from a trusted
+cookie-only server session, reject duplicate callback parameters, prevent
+session fixation, send the S256 challenge, use the stored redirect URI and
+PKCE verifier for the token exchange, and
+protect database permissions, timeouts and transaction cleanup. A replaced
+attempt already consumed by an in-flight callback is not canceled.
 
 The material release blockers remain: immutable identity binding and role
 synchronization are not implemented; active-session and other privileged access

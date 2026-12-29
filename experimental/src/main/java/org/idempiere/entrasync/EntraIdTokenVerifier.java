@@ -52,11 +52,17 @@ public final class EntraIdTokenVerifier {
         validator.setMaxClockSkew(0);
     }
 
-    /**
-     * The nonce must come from the server-side, single-use OIDC transaction.
-     * The caller must independently verify and consume the matching state.
-     */
-    public VerifiedIdentity verify(String token, String expectedNonce) {
+    public VerifiedIdentity verify(String token, OidcTransactionRepository.ConsumedTransaction transaction) {
+        Objects.requireNonNull(transaction, "transaction");
+        String nonce = transaction.consumeNonce(tenantId, UUID.fromString(clientId));
+        VerifiedIdentity identity = verify(token, nonce);
+        if (!transaction.isUnexpired() || !identity.expiresAt().isAfter(Instant.now())) {
+            throw new SecurityException("Expired authentication transaction");
+        }
+        return identity;
+    }
+
+    VerifiedIdentity verify(String token, String expectedNonce) {
         if (token == null || token.isEmpty() || token.length() > MAX_TOKEN_LENGTH
                 || expectedNonce == null || expectedNonce.isEmpty()) {
             throw new SecurityException("Invalid ID token or authentication transaction");

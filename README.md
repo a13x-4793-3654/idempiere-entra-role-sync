@@ -81,9 +81,11 @@ failing sentinel prevents the test from completing an actual login. A Web UI
 filter prototype rejects mocked requests and requests dispatched through the
 target image's Jetty from a synthetic managed session after a simulated
 membership refresh reports removal. In that Jetty fixture, an already-running
-synthetic request continued after removal even though the next request was
-rejected. The fixture is not the iDempiere Web UI and did not execute a database
-transaction. These tests do not prove a practical login exploit, safe identity
+synthetic request inserted a row in a disposable PostgreSQL transaction before
+removal and committed it after removal, even though the next request was
+rejected. The fixture is not the iDempiere Web UI and uses direct JDBC rather
+than an iDempiere transaction or business operation. These tests do not prove a
+practical login exploit, safe identity
 binding, or enforcement in a running Web UI. Both pinned images must already
 be available locally; the lab publishes no ports and removes its own resources.
 

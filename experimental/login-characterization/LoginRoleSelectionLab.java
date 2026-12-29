@@ -81,6 +81,7 @@ public final class LoginRoleSelectionLab {
                     + "(ad_user_id int, ad_role_id int, ad_client_id int, isactive char(1))");
             statement.execute("CREATE TABLE adempiere.ad_role_orgaccess (ad_role_id int, isactive char(1))");
             statement.execute("CREATE TABLE adempiere.ad_user_orgaccess (ad_user_id int, isactive char(1))");
+            statement.execute("CREATE TABLE adempiere.inflight_fixture (id int PRIMARY KEY)");
             statement.execute("INSERT INTO adempiere.ad_client VALUES (40,'Y'),(41,'Y')");
             statement.execute("INSERT INTO adempiere.ad_user VALUES "
                     + "(10,40,'shared',NULL,'shared@example.invalid','fixture','Y'),"
@@ -237,16 +238,22 @@ public final class LoginRoleSelectionLab {
                     membership.set(Set.of());
                     scheduler.runRefresh();
                 } else if ("/inflight".equals(request.getPathInfo())) {
-                    operationStarted.countDown();
-                    try {
+                    try (Connection connection = DriverManager.getConnection(URL, "guard_lab", "");
+                            var statement = connection.createStatement()) {
+                        connection.setAutoCommit(false);
+                        statement.executeUpdate("INSERT INTO adempiere.inflight_fixture VALUES (1)");
+                        operationStarted.countDown();
                         if (!releaseOperation.await(5, TimeUnit.SECONDS)) {
                             throw new IllegalStateException("Fixture operation timed out");
                         }
+                        connection.commit();
+                        if (membership.get().isEmpty()) completedAfterRevocation.incrementAndGet();
                     } catch (InterruptedException failure) {
                         Thread.currentThread().interrupt();
                         throw new IllegalStateException("Fixture operation interrupted", failure);
+                    } catch (java.sql.SQLException failure) {
+                        throw new IllegalStateException("Fixture transaction failed", failure);
                     }
-                    if (membership.get().isEmpty()) completedAfterRevocation.incrementAndGet();
                 }
                 response.setStatus(200);
             }
@@ -283,8 +290,14 @@ public final class LoginRoleSelectionLab {
                     || completedAfterRevocation.get() != 1) {
                 throw new AssertionError("Unexpected revocation or in-flight behavior");
             }
+            try (Connection connection = open(); var statement = connection.createStatement();
+                    var result = statement.executeQuery("SELECT count(*) FROM adempiere.inflight_fixture")) {
+                if (!result.next() || result.getInt(1) != 1) {
+                    throw new AssertionError("In-flight fixture transaction did not commit");
+                }
+            }
             System.out.println("TARGET_JETTY_SESSION_GUARD_PASS");
-            System.out.println("TARGET_JETTY_INFLIGHT_NOT_STOPPED");
+            System.out.println("TARGET_JETTY_INFLIGHT_TRANSACTION_COMMITTED_AFTER_REVOCATION");
         } finally {
             releaseOperation.countDown();
             server.stop();

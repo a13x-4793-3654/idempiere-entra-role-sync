@@ -104,6 +104,20 @@ Microsoft recommends immutable tenant/object identifiers for authorization:
 [claims validation](https://learn.microsoft.com/en-us/entra/identity-platform/claims-validation).
 See also [dynamic group processing](https://learn.microsoft.com/en-us/entra/identity/users/manage-dynamic-group).
 
+## Isolated environment check
+
+The official `idempiereofficial/idempiere:13-release` image was started with a
+fresh sample PostgreSQL database on an internal Docker network, without host port
+publishing or real customer data. The Web UI returned HTTP 200 inside the container.
+The image reported build `13.0.0.202603090043` (2026-03-09), which is older than
+the upstream commit examined above. In source history near that build,
+`MSession.invalidateSessionsForUser` is absent, reinforcing the need to verify the
+exact deployed version before relying on that method.
+
+This was a startup check only: no sign-in, membership change, active-session
+revocation, integration, or Entra test was performed. It provides no evidence that
+the required synchronization or authorization enforcement works.
+
 ## Decisions and blockers
 
 The iDempiere topology, exact version/patches, enabled access channels, intended

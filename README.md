@@ -150,6 +150,12 @@ every five minutes when its `authorize` method is called. Membership errors,
 unexpected group IDs, and results taking five minutes or longer do not grant
 access. Cached results may continue to grant access until the next check; this
 interval is not a guarantee of how quickly Entra reports a removal.
+Each authorization also requires a caller-supplied authoritative binding check
+before and after the membership check. An inactive, changed or unavailable
+binding denies access and clears the membership cache. These checks are not
+atomic with the operation or with a concurrent binding change. The binding
+source must read a fresh committed view, not a long-lived transaction snapshot,
+and must impose appropriate connection and query timeouts.
 
 This code is **not integrated into iDempiere** and does not update roles, run a
 background job, authenticate a user, or interrupt an existing session. Its caller
@@ -200,10 +206,19 @@ authorization enforcement in the running application.
 
 The files are not an iDempiere migration or plugin. The caller must supply
 claims validated by a trusted authentication flow. No authorization path
-currently uses this lookup; changes to a binding also do not invalidate the
-experimental gate's cache or an existing session. Database permissions,
+currently uses this lookup; the gate only notices changes when called with a
+correctly configured live binding source, and does not invalidate an existing
+session. Database permissions,
 auditing, controlled reprovisioning and lifecycle handling remain undecided.
 Do not apply the SQL to production.
+
+In the target revision, [`Login.getClients`](https://github.com/idempiere/idempiere/blob/52f318f308e011b936ac0b12352fc989d8bc03a4/org.adempiere.base/src/org/compiere/util/Login.java#L1028-L1074)
+looks up users by name or email, and
+[`Login.getRoles`](https://github.com/idempiere/idempiere/blob/52f318f308e011b936ac0b12352fc989d8bc03a4/org.adempiere.base/src/org/compiere/util/Login.java#L1394-L1428)
+uses name or email again when loading roles. Passing a bound user's display
+name to the existing interface therefore does not pin the login and role
+selection to the bound `AD_User_ID`. Both paths must be adapted and tested
+before an immutable identity binding can be relied on.
 
 ### Experimental Graph membership client
 

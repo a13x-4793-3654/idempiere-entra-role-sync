@@ -58,6 +58,17 @@ public final class IdentityBindingRepository {
         }
     }
 
+    public boolean isCurrentBinding(Connection connection, AdministrativeAccessGate.Identity identity,
+            int clientId) throws SQLException {
+        Objects.requireNonNull(identity, "identity");
+        if (clientId <= 0) {
+            throw new IllegalArgumentException("clientId must be positive");
+        }
+        return findByVerifiedClaims(connection, identity.tenantId(), identity.objectId())
+                .filter(binding -> binding.identity().equals(identity) && binding.clientId() == clientId)
+                .isPresent();
+    }
+
     private static boolean isNil(UUID id) {
         return id.getMostSignificantBits() == 0 && id.getLeastSignificantBits() == 0;
     }

@@ -32,11 +32,23 @@ public final class AdministrativeAccessGate {
         Set<UUID> check(Identity identity, Set<UUID> groupIds) throws Exception;
     }
 
+    /**
+     * Reads the current active binding, user and client from an authoritative
+     * source using a fresh committed view and bounded timeouts. A failed or
+     * incomplete lookup must throw rather than return true.
+     */
+    @FunctionalInterface
+    public interface BindingSource {
+        boolean isCurrent(Identity identity, int clientId) throws Exception;
+    }
+
     public enum Decision {
         ALLOW,
         NOT_A_MEMBER,
         INVALID_IDENTITY,
         UNMANAGED_ROLE,
+        BINDING_INVALID,
+        BINDING_UNAVAILABLE,
         MEMBERSHIP_UNAVAILABLE
     }
 
@@ -47,6 +59,7 @@ public final class AdministrativeAccessGate {
     private final int clientRole;
     private final int clientId;
     private final MembershipSource source;
+    private final BindingSource bindingSource;
     private final LongSupplier monotonicNanos;
     private final Set<UUID> groups;
     private Set<UUID> cachedMembership;
@@ -54,11 +67,12 @@ public final class AdministrativeAccessGate {
 
     public AdministrativeAccessGate(Identity identity, UUID systemGroup, UUID clientGroup,
             int systemRole, int clientRole, int clientId, MembershipSource source,
-            LongSupplier monotonicNanos) {
+            BindingSource bindingSource, LongSupplier monotonicNanos) {
         this.identity = Objects.requireNonNull(identity, "identity");
         this.systemGroup = requireId(systemGroup, "systemGroup");
         this.clientGroup = requireId(clientGroup, "clientGroup");
         this.source = Objects.requireNonNull(source, "source");
+        this.bindingSource = Objects.requireNonNull(bindingSource, "bindingSource");
         this.monotonicNanos = Objects.requireNonNull(monotonicNanos, "monotonicNanos");
         if (systemGroup.equals(clientGroup) || systemRole < 0 || clientRole <= 0
                 || systemRole == clientRole || clientId <= 0) {
@@ -87,6 +101,10 @@ public final class AdministrativeAccessGate {
             return Decision.UNMANAGED_ROLE;
         }
 
+        Decision bindingDecision = checkBinding();
+        if (bindingDecision != null) {
+            return bindingDecision;
+        }
         long now = monotonicNanos.getAsLong();
         if (cachedMembership == null || !fresh(now, checkedAt)) {
             cachedMembership = null;
@@ -112,7 +130,32 @@ public final class AdministrativeAccessGate {
             checkedAt = now;
             cachedMembership = result;
         }
+        bindingDecision = checkBinding();
+        if (bindingDecision != null) {
+            return bindingDecision;
+        }
+        if (!fresh(monotonicNanos.getAsLong(), checkedAt)) {
+            cachedMembership = null;
+            return Decision.MEMBERSHIP_UNAVAILABLE;
+        }
         return cachedMembership.contains(requiredGroup) ? Decision.ALLOW : Decision.NOT_A_MEMBER;
+    }
+
+    private Decision checkBinding() {
+        try {
+            if (bindingSource.isCurrent(identity, clientId)) {
+                return null;
+            }
+            cachedMembership = null;
+            return Decision.BINDING_INVALID;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            cachedMembership = null;
+            return Decision.BINDING_UNAVAILABLE;
+        } catch (Exception e) {
+            cachedMembership = null;
+            return Decision.BINDING_UNAVAILABLE;
+        }
     }
 
     private static boolean fresh(long now, long start) {

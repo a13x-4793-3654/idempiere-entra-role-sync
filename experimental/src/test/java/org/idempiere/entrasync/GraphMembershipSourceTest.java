@@ -138,7 +138,7 @@ public final class GraphMembershipSourceTest {
             equal(source.check(IDENTITY, GROUPS), GROUPS);
             AtomicReference<Long> clock = new AtomicReference<>(0L);
             var gate = new AdministrativeAccessGate(IDENTITY, SYSTEM_GROUP, CLIENT_GROUP,
-                    20, 30, 40, source, clock::get);
+                    20, 30, 40, source, (identity, client) -> true, clock::get);
             equal(gate.authorize(IDENTITY, 20, 0), AdministrativeAccessGate.Decision.ALLOW);
             membership.set("{\"value\":[\"" + CLIENT_GROUP + "\"]}");
             clock.set(Duration.ofMinutes(5).toNanos());

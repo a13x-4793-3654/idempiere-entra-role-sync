@@ -4,6 +4,7 @@ import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.Set;
 import java.util.UUID;
 
 public final class IdentityBindingRepositoryTest {
@@ -41,6 +42,17 @@ public final class IdentityBindingRepositoryTest {
             var binding = repository.findByVerifiedClaims(connection, TENANT, OBJECT).orElseThrow();
             equal(binding.identity(), new AdministrativeAccessGate.Identity(TENANT, OBJECT, 10));
             equal(binding.clientId(), 40);
+            equal(repository.isCurrentBinding(connection, binding.identity(), 40), true);
+            equal(repository.isCurrentBinding(connection, binding.identity(), 41), false);
+            equal(repository.isCurrentBinding(connection,
+                    new AdministrativeAccessGate.Identity(TENANT, OBJECT, 11), 40), false);
+            var group = UUID.fromString("00000000-0000-0000-0000-000000000005");
+            var clientGroup = UUID.fromString("00000000-0000-0000-0000-000000000006");
+            var gate = new AdministrativeAccessGate(binding.identity(), group, clientGroup,
+                    20, 30, 40, (identity, groups) -> Set.of(group),
+                    (identity, client) -> repository.isCurrentBinding(connection, identity, client),
+                    () -> 0);
+            equal(gate.authorize(binding.identity(), 20, 0), AdministrativeAccessGate.Decision.ALLOW);
             equal(repository.findByVerifiedClaims(connection, OTHER_TENANT, OBJECT).isEmpty(), true);
             equal(repository.findByVerifiedClaims(connection, TENANT, OTHER_OBJECT).isEmpty(), true);
 
@@ -83,12 +95,18 @@ public final class IdentityBindingRepositoryTest {
 
             sql.executeUpdate("UPDATE adempiere.x_entra_identity_binding SET is_active = false");
             equal(repository.findByVerifiedClaims(connection, TENANT, OBJECT).isEmpty(), true);
+            equal(gate.authorize(binding.identity(), 20, 0),
+                    AdministrativeAccessGate.Decision.BINDING_INVALID);
             sql.executeUpdate("UPDATE adempiere.x_entra_identity_binding SET is_active = true");
             sql.executeUpdate("UPDATE adempiere.ad_user SET isactive = 'N' WHERE ad_user_id = 10");
             equal(repository.findByVerifiedClaims(connection, TENANT, OBJECT).isEmpty(), true);
+            equal(gate.authorize(binding.identity(), 20, 0),
+                    AdministrativeAccessGate.Decision.BINDING_INVALID);
             sql.executeUpdate("UPDATE adempiere.ad_user SET isactive = 'Y' WHERE ad_user_id = 10");
             sql.executeUpdate("UPDATE adempiere.ad_client SET isactive = 'N' WHERE ad_client_id = 40");
             equal(repository.findByVerifiedClaims(connection, TENANT, OBJECT).isEmpty(), true);
+            equal(gate.authorize(binding.identity(), 20, 0),
+                    AdministrativeAccessGate.Decision.BINDING_INVALID);
             sql.executeUpdate("UPDATE adempiere.ad_client SET isactive = 'Y' WHERE ad_client_id = 40");
             equal(repository.findByVerifiedClaims(connection, TENANT, OBJECT).isPresent(), true);
             sql.executeUpdate("""

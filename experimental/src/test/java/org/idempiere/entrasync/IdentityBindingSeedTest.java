@@ -21,7 +21,7 @@ public final class IdentityBindingSeedTest {
                           FROM adempiere.ad_user u
                           JOIN adempiere.ad_client c ON c.ad_client_id = u.ad_client_id
                          WHERE u.ad_user_id > 0 AND c.ad_client_id > 0
-                           AND u.isactive = 'Y' AND c.isactive = 'Y'
+                           AND u.isactive = 'Y' AND u.islocked = 'N' AND c.isactive = 'Y'
                          ORDER BY u.ad_user_id
                          LIMIT 1
                         """);

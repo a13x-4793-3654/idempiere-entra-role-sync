@@ -6,6 +6,7 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 
 public final class IdentityBindingRepositoryTest {
     private static final UUID TENANT = UUID.fromString("00000000-0000-0000-0000-000000000001");
@@ -88,7 +89,17 @@ public final class IdentityBindingRepositoryTest {
             sql.executeUpdate("UPDATE adempiere.ad_role SET roletype=NULL WHERE ad_role_id=20");
             sql.executeUpdate("UPDATE adempiere.ad_user SET islocked='Y' WHERE ad_user_id=10");
             equal(roles.isAssigned(connection, binding.identity(), 40, 20, 0), false);
+            equal(repository.findByVerifiedClaims(connection, TENANT, OBJECT).isEmpty(), true);
+            equal(gate.authorize(binding.identity(), 20, 0),
+                    AdministrativeAccessGate.Decision.BINDING_INVALID);
             sql.executeUpdate("UPDATE adempiere.ad_user SET islocked='N' WHERE ad_user_id=10");
+            sql.executeUpdate("UPDATE adempiere.ad_user SET ad_client_id=41 WHERE ad_user_id=10");
+            sql.executeUpdate("UPDATE adempiere.ad_client SET isactive='N' WHERE ad_client_id=41");
+            equal(repository.findByVerifiedClaims(connection, TENANT, OBJECT).isEmpty(), true);
+            equal(gate.authorize(binding.identity(), 20, 0),
+                    AdministrativeAccessGate.Decision.BINDING_INVALID);
+            sql.executeUpdate("UPDATE adempiere.ad_client SET isactive='Y' WHERE ad_client_id=41");
+            sql.executeUpdate("UPDATE adempiere.ad_user SET ad_client_id=40 WHERE ad_user_id=10");
             sql.executeUpdate("UPDATE adempiere.ad_role SET ismasterrole='Y' WHERE ad_role_id=20");
             equal(roles.isAssigned(connection, binding.identity(), 40, 20, 0), false);
             sql.executeUpdate("UPDATE adempiere.ad_role SET ismasterrole='N' WHERE ad_role_id=20");
@@ -174,6 +185,17 @@ public final class IdentityBindingRepositoryTest {
             var other = repository.findByVerifiedClaims(connection, OTHER_TENANT, OBJECT).orElseThrow();
             equal(other.identity().userId(), 11);
             equal(other.clientId(), 41);
+            try (Connection blocker = DriverManager.getConnection(url, user, password);
+                    Statement lock = blocker.createStatement()) {
+                blocker.setAutoCommit(false);
+                try {
+                    lock.execute("LOCK TABLE adempiere.ad_user IN ACCESS EXCLUSIVE MODE");
+                    expectQueryTimeout(() -> repository.findByVerifiedClaims(connection, TENANT, OBJECT));
+                    expectQueryTimeout(() -> roles.isAssigned(connection, binding.identity(), 40, 20, 0));
+                } finally {
+                    blocker.rollback();
+                }
+            }
             try {
                 repository.findByVerifiedClaims(connection, new UUID(0, 0), OBJECT);
                 throw new AssertionError("Expected nil tenant to be rejected");
@@ -208,6 +230,25 @@ public final class IdentityBindingRepositoryTest {
             return;
         }
         throw new AssertionError("Expected SQL state " + state);
+    }
+
+    private static void expectQueryTimeout(SqlOperation operation) throws SQLException {
+        long start = System.nanoTime();
+        try {
+            operation.run();
+        } catch (SQLException e) {
+            equal(e.getSQLState(), "57014");
+            if (System.nanoTime() - start > TimeUnit.SECONDS.toNanos(15)) {
+                throw new AssertionError("Blocked database query exceeded its time limit");
+            }
+            return;
+        }
+        throw new AssertionError("Expected a blocked database query to time out");
+    }
+
+    @FunctionalInterface
+    private interface SqlOperation {
+        void run() throws SQLException;
     }
 
     private static void equal(Object actual, Object expected) {

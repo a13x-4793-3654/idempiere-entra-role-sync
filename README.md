@@ -104,6 +104,40 @@ Microsoft recommends immutable tenant/object identifiers for authorization:
 [claims validation](https://learn.microsoft.com/en-us/entra/identity-platform/claims-validation).
 See also [dynamic group processing](https://learn.microsoft.com/en-us/entra/identity/users/manage-dynamic-group).
 
+## Proposed failure-isolation decision
+
+The following is a release decision for the system owner, not functionality
+provided by this repository or an instruction to stop a production service.
+
+| Condition | Proposed response | Possible impact |
+|---|---|---|
+| A managed user's membership is removed, a check fails, or the last successful check is at least five minutes old | Deny new managed-role access across all nodes and enabled access paths; prevent new jobs running as that identity. Preserve unrelated access and an independent emergency path only if their separation has been demonstrated. | The affected administrator loses access. Directory propagation can delay detection, and stopping in-flight work is not yet demonstrated. |
+| A rollback fails, commit outcome or physical connection termination is uncertain, or comprehensive managed-access enforcement cannot be established | Stop the affected privileged workflow and do not retry. If narrower isolation cannot be proven, fence all iDempiere application nodes, API entry points and related scheduled or external jobs according to an approved runbook. Do not stop a shared database or unrelated services without separate authorization. | All users and Clients of the fenced iDempiere service may be affected. An emergency login inside the stopped application may also be unavailable. |
+
+Recovery requires the responsible operators to keep the affected workflow
+isolated, confirm the uncertain connection is no longer able to commit, and
+inspect the authoritative database and affected work through an approved
+read-only process. Treat the outcome as unknown, not rolled back; reconcile any
+changes under DBA control. Resume only after the cause and permissions are
+verified, the independent emergency path is exercised, and the affected
+access paths and nodes are checked. Do not automatically retry an indeterminate
+transaction or assume a restart alone reconciles it.
+
+The owner may choose broader isolation when narrower isolation cannot be
+proven, accepting greater disruption. A narrower response requires evidence
+covering every enabled path and in-flight operation; it is not established by
+these experiments. Continuing privileged operation with monitoring alone
+does not satisfy the requested fail-closed behavior.
+
+Before deciding, an authorized operator should use existing configuration
+inventories and read-only monitoring to identify the deployed build and
+patches, node and routing arrangement, enabled Web/API/job/integration
+paths, database and connection-pool product and version, shared-service
+boundaries, emergency access, and owners and acceptable downtime. Share only
+sanitized component types, counts and enabled/disabled/unknown states: do not
+publish actual identifiers, connection strings, URLs, credentials or logs.
+Backup implementation remains outside this project.
+
 ## Isolated environment check
 
 The official `idempiereofficial/idempiere:13-release` image was started with a
@@ -226,9 +260,15 @@ Entra or iDempiere.
 an explicit one-to-one binding from Entra tenant/object IDs to an iDempiere
 user and managed Client. The schema rejects duplicate bindings, missing users or
 Clients, nil IDs, reassignment, and deletion; a binding may instead be
-deactivated. The lookup excludes inactive bindings, users and Clients.
+deactivated. The lookup excludes inactive bindings, inactive or locked users,
+and inactive home or managed Clients. Binding and role-assignment queries set
+a five-second JDBC query timeout; callers must separately bound connection
+acquisition and network I/O.
 
-The schema and lookup were tested against PostgreSQL using simulated
+The current lookup, including locked-user and home-Client checks, was tested
+with a simulated PostgreSQL schema. A blocked-query test exercised the JDBC
+timeouts against PostgreSQL; it does not prove a network timeout. Earlier
+versions of the schema and lookup were tested against PostgreSQL using simulated
 `AD_User` and `AD_Client` tables, and separately using the two table definitions
 extracted from the target image's sample database dump with added primary keys.
 The tests used synthetic rows and the JDBC driver bundled with that image.

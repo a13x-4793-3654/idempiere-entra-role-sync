@@ -18,9 +18,11 @@ public final class IdentityBindingRepository {
             SELECT b.ad_user_id, b.managed_client_id
               FROM adempiere.x_entra_identity_binding b
               JOIN adempiere.ad_user u ON u.ad_user_id = b.ad_user_id
+              JOIN adempiere.ad_client home ON home.ad_client_id = u.ad_client_id
               JOIN adempiere.ad_client c ON c.ad_client_id = b.managed_client_id
              WHERE b.tenant_id = ? AND b.object_id = ?
-               AND b.is_active = true AND u.isactive = 'Y' AND c.isactive = 'Y'
+               AND b.is_active = true AND u.isactive = 'Y' AND u.islocked = 'N'
+               AND home.isactive = 'Y' AND c.isactive = 'Y'
             """;
 
     public record Binding(AdministrativeAccessGate.Identity identity, int clientId) {
@@ -41,6 +43,7 @@ public final class IdentityBindingRepository {
             throw new IllegalArgumentException("tenantId and objectId must not be nil");
         }
         try (PreparedStatement statement = connection.prepareStatement(FIND)) {
+            statement.setQueryTimeout(5);
             statement.setObject(1, tenantId);
             statement.setObject(2, objectId);
             try (ResultSet result = statement.executeQuery()) {

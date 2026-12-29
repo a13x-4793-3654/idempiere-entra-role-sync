@@ -45,6 +45,7 @@ public final class BoundRoleRepository {
             throw new IllegalArgumentException("Invalid role or client");
         }
         try (PreparedStatement statement = connection.prepareStatement(ASSIGNED)) {
+            statement.setQueryTimeout(5);
             statement.setObject(1, identity.tenantId());
             statement.setObject(2, identity.objectId());
             statement.setInt(3, identity.userId());

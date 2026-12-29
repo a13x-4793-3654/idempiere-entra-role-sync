@@ -1,2 +1,115 @@
-# idempiere-entra-role-sync
-Microsoft Entra ID role synchronization for iDempiere
+# iDempiere Entra role synchronization
+
+## Status: investigation only — not implemented
+
+**Do not deploy this repository to control access.** It contains no synchronization,
+authorization enforcement, or session revocation implementation. SSO alone does not
+satisfy the requirements below. No production iDempiere or Entra environment was
+accessed, configured, or changed.
+
+The public repository deliberately contains no actual tenant, application, group,
+user, server, or credential values. Backup implementation and creation of an initial
+Client or accounting data are out of scope.
+
+## Intended behavior
+
+* Two distinct Entra security groups govern two explicitly configured iDempiere
+  roles: system administrator and a particular enterprise Client administrator.
+  Membership in either group must not imply membership in the other.
+* Verify membership at login and recheck while access is in use, at an interval of
+  five minutes. Group removal must revoke the relevant role and stop its use in
+  already-authenticated sessions, not merely hide the role at the next login.
+* Identity must be bound to the correct iDempiere user and Client using a verified,
+  immutable Entra tenant/object identity, not a mutable email or display name.
+* Missing identity, invalid configuration, failed or stale checks, and unavailable
+  services must fail closed for managed administrative access. Normal access and a
+  protected emergency administration path must be considered separately.
+
+Five minutes is the requested **check interval**, not a proven upper bound from
+group removal to denial. Directory propagation, check duration, outages, concurrent
+work, and session enforcement affect the actual time. Microsoft notes that Graph
+does not publish latency targets for transitive membership checks; dynamic groups
+can take much longer to update. The product owner must decide whether this risk is
+acceptable and whether nested or dynamic group membership is permitted.
+
+## What the upstream code establishes
+
+These observations refer to iDempiere `release-13` at commit
+[`c4fceddbd21472217ba6294c6b597922c878f191`](https://github.com/idempiere/idempiere/commit/c4fceddbd21472217ba6294c6b597922c878f191);
+the deployed release and patches must be verified separately.
+
+* The standard [OIDC provider](https://github.com/idempiere/idempiere/blob/c4fceddbd21472217ba6294c6b597922c878f191/org.idempiere.ui.sso.oidc/src/org/idempiere/ui/sso/oidc/service/OIDCPrincipalService.java)
+  obtains UserInfo and maps the login name to its email or name; this provider
+  does not synchronize Entra groups to roles. Its token-response path shown there
+  does not establish a validated `tid`/`oid` binding for authorization. It creates
+  a nonce, but the examined path does not show ID-token/nonce validation; callback
+  state handling also accepts a missing stored state. These observations require
+  security review of the complete deployed authentication path, not an assumption
+  that adding group lookup makes it safe.
+* [Login](https://github.com/idempiere/idempiere/blob/c4fceddbd21472217ba6294c6b597922c878f191/org.adempiere.base/src/org/compiere/util/Login.java)
+  finds users by email or `LDAPUser`/name and enumerates active assignments from
+  `AD_User_Roles`. Assigning or removing a database row alone does not establish
+  that a role already selected in a live session ceases to authorize operations.
+* [MSession.invalidateSessionsForUser](https://github.com/idempiere/idempiere/blob/c4fceddbd21472217ba6294c6b597922c878f191/org.adempiere.base/src/org/compiere/model/MSession.java#L324-L355)
+  marks session records processed and evicts a local cache; this source alone does
+  not prove that every HTTP, ZK, API, background, or multi-node session is
+  terminated or blocked. The
+  [web SSO filter](https://github.com/idempiere/idempiere/blob/c4fceddbd21472217ba6294c6b597922c878f191/org.adempiere.ui.zk/WEB-INF/src/org/adempiere/webui/sso/filter/SSOWebUIFilter.java#L109-L150)
+  has request exclusions and an administrative login path. Its presence does not
+  prove complete privileged-operation coverage.
+
+## Required design and release gates
+
+1. Establish an authenticated, verified Entra-to-iDempiere mapping: validate the
+   issuer, audience, signature, lifetime, state, nonce and other applicable OIDC
+   requirements with a maintained implementation; bind trusted `tid` and `oid` to
+   one explicitly provisioned `AD_User` and the intended Client. Reject ambiguous,
+   missing, cross-tenant, or remapped identities. Do not rely on email, name, or
+   unverified request parameters for authorization.
+2. Resolve and constrain both distinct group IDs and role/Client IDs in protected
+   deployment configuration, validate group security properties, and prevent manual,
+   inherited, alternate-login, API, or other role assignments from bypassing the
+   policy. Preserve unrelated roles and explicitly exclude emergency identities from
+   automation. The actual values must never be committed.
+3. Use a fresh, authenticated membership check with bounded timeouts and explicit
+   failure handling. Microsoft Graph
+   [`checkMemberGroups`](https://learn.microsoft.com/en-us/graph/api/directoryobject-checkmembergroups?view=graph-rest-1.0)
+   is a candidate: it is transitive, can evaluate both groups in one call, and has
+   specific application/delegated permissions. Hidden membership may be omitted
+   without appropriate access; account for this rather than treating an incomplete
+   response as authoritative. Choose credentials and least privileges only after
+   confirming the deployment model. Do not log tokens, authorization headers,
+   credentials, or raw identity claims.
+4. Prove a fail-closed enforcement point for **every** enabled privileged operation,
+   including login, role switching, active sessions, APIs, background jobs and all
+   server nodes. Ensure a five-minute freshness limit is enforced even when polling
+   stops, a node restarts, the network fails, or the database/cache is stale. Define
+   and test transaction boundaries and in-flight work: stopping future requests is
+   not proof that already-running operations were rolled back.
+5. Provide an independently authenticated emergency path, protected from normal
+   network access and ordinary users, with strong independent authentication,
+   restricted authorization, secured credentials, audit alerts, and regular
+   recovery exercises. An Entra emergency account by itself is not independent of
+   an Entra outage; iDempiere recovery must be designed separately. See Microsoft's
+   [emergency access guidance](https://learn.microsoft.com/en-us/entra/identity/role-based-access-control/security-emergency-access).
+6. In an isolated iDempiere 13 environment, test both groups independently and
+   together; add/remove membership while a privileged session is active; exercise
+   role switching and all enabled access channels across nodes; verify denial after
+   removal and after stale/error checks; test recovery and emergency access.
+   Include duplicate mappings, invalid tokens, Graph errors/timeouts, restarts,
+   races, partial failures, and unaffected non-admin access. Record observed timings
+   and residual risks before approving deployment.
+
+Microsoft recommends immutable tenant/object identifiers for authorization:
+[claims validation](https://learn.microsoft.com/en-us/entra/identity-platform/claims-validation).
+See also [dynamic group processing](https://learn.microsoft.com/en-us/entra/identity/users/manage-dynamic-group).
+
+## Decisions and blockers
+
+The iDempiere topology, exact version/patches, enabled access channels, intended
+Client and managed roles, trusted identity provisioning procedure, Graph permission
+model, emergency access controls, and isolated test environment are not specified.
+No authenticated mapping or complete session-enforcement path has been implemented
+or demonstrated. These are release blockers, not configuration defaults. Obtain
+the owner's decisions and a safe test environment before implementation or deployment;
+do not expose real values in issues, logs, source control, or examples.

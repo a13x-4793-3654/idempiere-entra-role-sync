@@ -291,6 +291,15 @@ occur after the database change committed; callers must reconcile state before
 retrying. The caller must be a separately authenticated system actor with an
 active advanced-role assignment.
 
+There is an additional unresolved rollback hazard in the target `Trx` cleanup:
+after a failed JDBC rollback, `Trx.close()` calls `setAutoCommit(true)`. In a
+disposable test using the target `Trx` and PostgreSQL JDBC driver, an injected
+rollback exception followed by this cleanup committed an uncommitted insert.
+This was a simulated failure, not an observed production incident. Aborting a
+direct JDBC connection prevented the commit in a second test, but connection
+pool behavior and failure of abort itself remain unverified. The experimental
+synchronizer therefore must not be used as evidence of atomic failure handling.
+
 The experiment serializes checks for a binding with a database lock, including
 the bounded membership request, so delayed checks cannot overwrite a newer
 result. This holds database locks during network I/O; source timeouts, lock

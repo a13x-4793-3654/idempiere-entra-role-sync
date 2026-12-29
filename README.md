@@ -118,6 +118,29 @@ This was a startup check only: no sign-in, membership change, active-session
 revocation, integration, or Entra test was performed. It provides no evidence that
 the required synchronization or authorization enforcement works.
 
+### Isolated OIDC investigation
+
+The target build was also tested with a loopback-only mock identity provider and
+disposable test identities. An unsolicited callback without saved state reached
+the upstream token and UserInfo endpoints. This establishes that those endpoints
+were reached, not that a complete login succeeded.
+
+An unpublished, experimental replacement of the OIDC provider class was tested
+only in the isolated container over HTTPS. In these tests it rejected missing or
+incorrect state, callback replay including a concurrent replay, unsigned or
+incorrectly signed tokens, expired tokens, incorrect issuer or audience, missing
+or incorrect nonce, and a mismatched UserInfo subject. A valid mock token reached
+UserInfo. These limited tests do not establish a successful end-to-end login,
+complete OIDC security, compatibility with Entra, or safe operation across nodes.
+The experimental replacement is not included in this repository and is not
+approved for deployment.
+
+The material release blockers remain: immutable identity binding and role
+synchronization are not implemented; active-session and other privileged access
+paths have not been proven to enforce revocation; and the independent emergency
+path has not been established. Until these are addressed, the security risk
+remains high and this project must not be used for access control.
+
 ## Decisions and blockers
 
 The iDempiere topology, exact version/patches, enabled access channels, intended

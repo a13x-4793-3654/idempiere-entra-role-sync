@@ -9,6 +9,7 @@ import java.sql.SQLException;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
 
+import com.zaxxer.hikari.HikariDataSource;
 import org.compiere.util.Trx;
 import org.compiere.util.TrxEventListener;
 
@@ -32,9 +33,12 @@ public final class TransactionFailureLab {
         guardedAbort(AbortMode.REAL);
         guardedAbort(AbortMode.THROW);
         guardedAbort(AbortMode.NOOP);
+        guardedPoolAbort(AbortMode.REAL);
+        guardedPoolAbort(AbortMode.THROW);
+        guardedPoolAbort(AbortMode.NOOP);
         timeoutMonitorClosesWithCommit();
         afterCommitFailureCannotBeRolledBack();
-        System.out.println("TRANSACTION_FAILURE_LAB_PASS cases=7; no production safety claim");
+        System.out.println("TRANSACTION_FAILURE_LAB_PASS cases=10; no production safety claim");
     }
 
     private static Connection open() throws SQLException {
@@ -165,6 +169,7 @@ public final class TransactionFailureLab {
                     } catch (Throwable problem) {
                         failure.set(problem);
                     }
+
                 }, "copilot-entra-guard-agent-monitor");
                 monitor.setDaemon(true);
                 monitor.start();
@@ -177,6 +182,48 @@ public final class TransactionFailureLab {
             }
         }
         System.out.println("PASS target_timeout_monitor_committed_despite_skipped_caller_close (hazard reproduced)");
+    }
+
+    private static void guardedPoolAbort(AbortMode mode) throws Exception {
+        int id = 8 + mode.ordinal();
+        try (HikariDataSource pool = new HikariDataSource()) {
+            pool.setJdbcUrl(URL);
+            pool.setUsername("guard_lab");
+            pool.setMaximumPoolSize(1);
+            pool.setConnectionTimeout(500);
+            pool.setInitializationFailTimeout(5000);
+            try (Connection pooled = pool.getConnection()) {
+                Faults faults = new Faults(pooled, true, mode);
+                Trx trx = transaction(faults.connection());
+                try {
+                    insert(pooled, id);
+                    failedRollback(trx);
+                } finally {
+                    require(trx.close(), "Target close did not report success");
+                }
+                require(faults.abortAttempted && faults.blockedAutoCommit,
+                        "Guard did not intercept pooled cleanup");
+                require(pool.getHikariPoolMXBean().getActiveConnections() == 1,
+                        "Guard unexpectedly returned the pooled connection");
+                try (Connection ignored = pool.getConnection()) {
+                    throw new AssertionError("Guard unexpectedly freed the pool");
+                } catch (SQLException expected) {
+                    // This test injects failures outside the pool, not in its physical connection.
+                }
+                rows(id, 0);
+                try {
+                    pooled.close();
+                    require(mode != AbortMode.REAL, "Expected close failure after physical abort");
+                } catch (SQLException failure) {
+                    if (mode != AbortMode.REAL || !"08003".equals(failure.getSQLState())) {
+                        throw failure;
+                    }
+                }
+            }
+            rows(id, 0);
+        }
+        System.out.println("PASS guarded_hikari_" + mode
+                + "_held_until_caller_close (injected outer rollback failure only)");
     }
 
     private static void afterCommitFailureCannotBeRolledBack() throws Exception {

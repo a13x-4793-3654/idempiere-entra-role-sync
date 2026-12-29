@@ -380,16 +380,22 @@ direct JDBC connection prevented the commit, but skipping caller cleanup did
 not: the target transaction monitor also closed and committed the connection.
 In additional tests, simulated abort failure or a no-op left the connection
 unresolved after `Trx.close()` reported success; a simulated pool reset then
-committed the pending insert. These tests do not exercise an actual connection
-pool. An injected after-commit callback failure also left the database change
-committed despite a subsequent successful rollback.
+committed the pending insert. That reset was not an actual pool. A separate
+test with the target image's Hikari library and a one-connection pool injected
+rollback failures outside the pool: all three abort outcomes left the connection
+checked out until explicitly closed. With a healthy underlying connection,
+closing it rolled back in the failure/no-op cases; after a real abort, close
+reported an error because the connection was closed. This does not model a
+failed physical rollback or the deployed pool configuration. An injected
+after-commit callback failure also left the database change committed despite
+a subsequent successful rollback.
 
-The disposable seven-case lab can be rerun on Windows using
+The disposable ten-case lab can be rerun on Windows using
 `.\experimental\idempiere\run-transaction-failure-lab.ps1` with the pinned
 images already present in Docker. It creates a private network and temporary
-database, and removes only its own resources. Actual pool behavior remains
-unverified. The experimental synchronizer must not be used as evidence of
-atomic failure handling.
+database, and removes only its own resources. The deployed pool's behavior
+under actual failures remains unverified. The experimental synchronizer must
+not be used as evidence of atomic failure handling.
 
 The experiment serializes checks for a binding with a database lock, including
 the bounded membership request, so delayed checks cannot overwrite a newer

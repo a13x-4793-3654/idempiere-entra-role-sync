@@ -42,6 +42,7 @@ public final class EntraAuthorizationCodeClientTest {
     private static final UUID TENANT = UUID.fromString("00000000-0000-0000-0000-000000000001");
     private static final UUID CLIENT = UUID.fromString("00000000-0000-0000-0000-000000000002");
     private static final UUID OBJECT = UUID.fromString("00000000-0000-0000-0000-000000000003");
+    private static final UUID UNBOUND_OBJECT = UUID.fromString("00000000-0000-0000-0000-000000000007");
     private static final URI REDIRECT = URI.create("https://example.invalid/webui");
     private static final String SECRET = "fixture+secret &=";
     private static final String SESSION = "fixture-server-session";
@@ -110,7 +111,9 @@ public final class EntraAuthorizationCodeClientTest {
                         .subject("fixture-subject").audience(CLIENT.toString()).issueTime(new Date(now))
                         .expirationTime(new Date(now + 600000))
                         .claim("nonce", "wrong-nonce".equals(scenario) ? "wrong" : expected.get().nonce())
-                        .claim("tid", TENANT.toString()).claim("oid", OBJECT.toString()).claim("ver", "2.0");
+                        .claim("tid", TENANT.toString())
+                        .claim("oid", ("unbound".equals(scenario) ? UNBOUND_OBJECT : OBJECT).toString())
+                        .claim("ver", "2.0");
                 var jwt = new SignedJWT(new JWSHeader.Builder(JWSAlgorithm.RS256).keyID("fixture").build(),
                         claims.build());
                 jwt.sign(new RSASSASigner(key));
@@ -165,6 +168,55 @@ public final class EntraAuthorizationCodeClientTest {
                         appDb.rollback();
                     }
                 }
+                createLoginBinding(connection);
+                var coordinator = new EntraLoginCoordinator(
+                        transactions, client, new IdentityBindingRepository());
+                challenge = transactions.begin(connection, SESSION, TENANT, CLIENT, REDIRECT);
+                expected.set(challenge);
+                var callback = challenge;
+                int requestsBeforeWrongSession = requests.get();
+                expectFailure(() -> coordinator.complete(connection, "different-session",
+                        callback.state(), "fixture-code"));
+                if (requests.get() != requestsBeforeWrongSession) {
+                    throw new AssertionError("Wrong session triggered a token request");
+                }
+                connection.setAutoCommit(false);
+                try {
+                    try {
+                        coordinator.complete(connection, SESSION, callback.state(), "fixture-code");
+                        throw new AssertionError("Expected auto-commit requirement");
+                    } catch (java.sql.SQLException expectedFailure) {
+                        connection.rollback();
+                    }
+                } finally {
+                    connection.setAutoCommit(true);
+                }
+                if (requests.get() != requestsBeforeWrongSession) {
+                    throw new AssertionError("Uncommitted callback triggered a token request");
+                }
+                var principal = coordinator.complete(connection, SESSION, callback.state(), "fixture-code");
+                if (principal.identity().userId() != 10 || principal.clientId() != 40
+                        || !OBJECT.equals(principal.identity().objectId())
+                        || !principal.tokenExpiresAt().isAfter(java.time.Instant.now())
+                        || principal.toString().contains(OBJECT.toString())) {
+                    throw new AssertionError("Unexpected server-side principal");
+                }
+                expectFailure(() -> coordinator.complete(connection, SESSION, callback.state(), "fixture-code"));
+
+                mode.set("unbound");
+                challenge = transactions.begin(connection, SESSION, TENANT, CLIENT, REDIRECT);
+                expected.set(challenge);
+                var unbound = challenge;
+                expectFailure(() -> coordinator.complete(connection, SESSION, unbound.state(), "fixture-code"));
+                expectFailure(() -> coordinator.complete(connection, SESSION, unbound.state(), "fixture-code"));
+                mode.set("valid");
+                try (var sql = connection.createStatement()) {
+                    sql.executeUpdate("UPDATE adempiere.x_entra_identity_binding SET is_active=false");
+                }
+                challenge = transactions.begin(connection, SESSION, TENANT, CLIENT, REDIRECT);
+                expected.set(challenge);
+                var inactive = challenge;
+                expectFailure(() -> coordinator.complete(connection, SESSION, inactive.state(), "fixture-code"));
                 int before = requests.get();
                 expectFailure(() -> client.redeem("fixture-code", transaction));
                 if (requests.get() != before) {
@@ -215,6 +267,27 @@ public final class EntraAuthorizationCodeClientTest {
         } finally {
             server.stop(0);
             executor.shutdownNow();
+        }
+    }
+
+    private static void createLoginBinding(Connection connection) throws Exception {
+        try (var sql = connection.createStatement()) {
+            sql.executeUpdate("""
+                    INSERT INTO adempiere.ad_client
+                      (ad_client_id, ad_org_id, createdby, updatedby, value, name)
+                    VALUES (40, 0, 0, 0, 'client', 'client')
+                    """);
+            sql.executeUpdate("""
+                    INSERT INTO adempiere.ad_user
+                      (ad_user_id, ad_client_id, ad_org_id, createdby, updatedby, name)
+                    VALUES (10, 40, 0, 0, 0, 'same-name')
+                    """);
+            sql.executeUpdate("""
+                    INSERT INTO adempiere.x_entra_identity_binding
+                      (tenant_id, object_id, ad_user_id, managed_client_id)
+                    VALUES ('00000000-0000-0000-0000-000000000001',
+                            '00000000-0000-0000-0000-000000000003', 10, 40)
+                    """);
         }
     }
 

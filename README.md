@@ -187,7 +187,7 @@ validator alone did not reject a future `nbf` in this test, so the wrapper
 checks it explicitly.
 
 The experimental binding repository can look up an unexpired result from this
-verifier. Neither is connected to the provider, callback or iDempiere. In
+verifier. Neither is connected to an iDempiere provider or servlet callback. In
 particular the verifier does not initiate OIDC or validate UserInfo.
 The pinned JWKS retriever rejects redirects and bounds response size and total
 request time; tests use a local mock HTTPS endpoint. Actual Entra JWKS responses,
@@ -219,8 +219,16 @@ Entra request or iDempiere login occurred. The confidential-client flow, memory
 handling of secrets and deployment-specific credential choice remain subject
 to security review.
 
+`EntraLoginCoordinator` composes state consumption, code exchange and verified
+identity binding into an immutable principal. The mock HTTPS and disposable
+database test covers a successful binding, wrong session, replay, unbound
+identity and inactive binding. Its caller must supply a trusted server-side
+session ID and protect the principal in that same session. It does not create
+or authenticate an iDempiere session, select a role, prevent session fixation,
+or enforce access.
+
 The material release blockers remain: immutable identity binding and role
-synchronization are not implemented; active-session and other privileged access
+synchronization are not integrated; active-session and other privileged access
 paths have not been proven to enforce revocation; and the independent emergency
 path has not been established. Until these are addressed, the security risk
 remains high and this project must not be used for access control.
@@ -238,6 +246,13 @@ The caller can explicitly force a membership recheck using `refresh` after
 the identity, binding and requested role pass validation. A failed membership
 recheck clears the cached result. This method does not schedule checks or
 stop operations itself.
+`AdministrativeSessionMonitor` is a separate, unconnected prototype which
+schedules refreshes every four minutes to leave margin before the five-minute
+freshness limit. It denies while checking and latches failures, expiry or task
+shutdown until a new monitor is established. Tests use synthetic sessions and
+an injected clock and scheduler. The monitor and gate must use the same
+monotonic clock. The monitor cannot force callers to check its decision, stop
+an operation already running or provide cross-node enforcement.
 Each authorization also requires a caller-supplied authoritative binding check
 and role-assignment check before and after the membership check. An inactive,
 changed or unavailable binding or assignment denies access and clears the
@@ -246,8 +261,8 @@ atomic with the operation or with a concurrent binding change. The binding
 and assignment sources must read a fresh committed view, not a long-lived
 transaction snapshot, and must impose appropriate connection and query timeouts.
 
-This code is **not integrated into iDempiere** and does not update roles, run a
-background job, authenticate a user, or interrupt an existing session. Its caller
+This code is **not integrated into iDempiere** and does not update roles, run an
+iDempiere background job, authenticate a user, or interrupt an existing session. Its caller
 would have to provide a verified, unique
 tenant/object/user binding, an authenticated and complete membership source with
 bounded network timeouts, and enforce every privileged operation. A missing or

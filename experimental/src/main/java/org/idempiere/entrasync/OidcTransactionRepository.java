@@ -1,6 +1,7 @@
 package org.idempiere.entrasync;
 
 import java.net.URI;
+import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -45,7 +46,45 @@ public final class OidcTransactionRepository {
                )
             """;
 
-    public record Challenge(String state, String nonce, String codeChallenge) {
+    public static final class Challenge {
+        private final UUID tenantId;
+        private final UUID clientId;
+        private final URI redirectUri;
+        private final String state;
+        private final String nonce;
+        private final String codeChallenge;
+
+        private Challenge(UUID tenantId, UUID clientId, URI redirectUri,
+                String state, String nonce, String codeChallenge) {
+            this.tenantId = tenantId;
+            this.clientId = clientId;
+            this.redirectUri = redirectUri;
+            this.state = state;
+            this.nonce = nonce;
+            this.codeChallenge = codeChallenge;
+        }
+
+        public String state() {
+            return state;
+        }
+
+        public String nonce() {
+            return nonce;
+        }
+
+        public String codeChallenge() {
+            return codeChallenge;
+        }
+
+        public URI authorizationUri() {
+            return URI.create("https://login.microsoftonline.com/" + tenantId
+                    + "/oauth2/v2.0/authorize?client_id=" + encode(clientId.toString())
+                    + "&response_type=code&redirect_uri=" + encode(redirectUri.toASCIIString())
+                    + "&response_mode=query&scope=openid&state=" + encode(state)
+                    + "&nonce=" + encode(nonce) + "&code_challenge=" + encode(codeChallenge)
+                    + "&code_challenge_method=S256");
+        }
+
         @Override
         public String toString() {
             return "OidcChallenge[redacted]";
@@ -78,7 +117,7 @@ public final class OidcTransactionRepository {
                 throw new SQLException("OIDC transaction was not saved");
             }
         }
-        return new Challenge(state, nonce, codeChallenge);
+        return new Challenge(tenantId, clientId, redirectUri, state, nonce, codeChallenge);
     }
 
     public ConsumedTransaction consume(Connection connection, String sessionId, String returnedState)
@@ -158,6 +197,10 @@ public final class OidcTransactionRepository {
         return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
     }
 
+    private static String encode(String value) {
+        return URLEncoder.encode(value, StandardCharsets.UTF_8);
+    }
+
     private static void requireId(UUID id) {
         Objects.requireNonNull(id, "id");
         if (id.getMostSignificantBits() == 0 && id.getLeastSignificantBits() == 0) {
@@ -189,8 +232,9 @@ public final class OidcTransactionRepository {
             return redirectUri;
         }
 
-        public synchronized String codeVerifier() {
-            if (used || verifierRetrieved || !expiresAt.isAfter(Instant.now())) {
+        synchronized String consumeCodeVerifier(UUID expectedTenant, UUID expectedClient) {
+            if (used || verifierRetrieved || !tenantId.equals(expectedTenant)
+                    || !clientId.equals(expectedClient) || !expiresAt.isAfter(Instant.now())) {
                 throw new SecurityException("Invalid OIDC transaction");
             }
             verifierRetrieved = true;
@@ -198,7 +242,7 @@ public final class OidcTransactionRepository {
         }
 
         synchronized String consumeNonce(UUID expectedTenant, UUID expectedClient) {
-            if (used || !tenantId.equals(expectedTenant)
+            if (used || !verifierRetrieved || !tenantId.equals(expectedTenant)
                     || !clientId.equals(expectedClient) || !expiresAt.isAfter(Instant.now())) {
                 throw new SecurityException("Invalid OIDC transaction");
             }

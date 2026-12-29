@@ -160,10 +160,18 @@ invalidates the prior unconsumed attempt. Tests covered expiration, replay and
 two concurrent callbacks on separate database connections. This is not wired
 to the servlet: a future caller must obtain the session ID from a trusted
 cookie-only server session, reject duplicate callback parameters, prevent
-session fixation, send the S256 challenge, use the stored redirect URI and
-PKCE verifier for the token exchange, and
-protect database permissions, timeouts and transaction cleanup. A replaced
+session fixation, and protect database permissions, timeouts and transaction
+cleanup. A replaced
 attempt already consumed by an in-flight callback is not canceled.
+
+`EntraAuthorizationCodeClient` experimentally exchanges the code once at the
+fixed tenant-specific Entra endpoint, using the stored redirect and PKCE
+verifier. Its client secret must come from protected configuration; the client
+does not obtain or persist credentials. A mock HTTPS test joined the exchange,
+verified identity binding and role policy using synthetic data, but no real
+Entra request or iDempiere login occurred. The confidential-client flow, memory
+handling of secrets and deployment-specific credential choice remain subject
+to security review.
 
 The material release blockers remain: immutable identity binding and role
 synchronization are not implemented; active-session and other privileged access

@@ -37,6 +37,31 @@ public final class OidcTransactionRepositoryTest {
             if (first.state().equals(first.nonce()) || first.toString().contains(first.state())) {
                 throw new AssertionError("Invalid challenge");
             }
+            URI authorization = first.authorizationUri();
+            if (!"https".equals(authorization.getScheme())
+                    || !"login.microsoftonline.com".equals(authorization.getHost())
+                    || !("/" + TENANT + "/oauth2/v2.0/authorize").equals(authorization.getPath())) {
+                throw new AssertionError("Unexpected authorization endpoint");
+            }
+            var parameters = new java.util.HashMap<String, String>();
+            for (String pair : authorization.getRawQuery().split("&")) {
+                String[] parts = pair.split("=", 2);
+                if (parts.length != 2 || parameters.putIfAbsent(
+                        java.net.URLDecoder.decode(parts[0], java.nio.charset.StandardCharsets.UTF_8),
+                        java.net.URLDecoder.decode(parts[1], java.nio.charset.StandardCharsets.UTF_8)) != null) {
+                    throw new AssertionError("Invalid authorization parameters");
+                }
+            }
+            if (!first.state().equals(parameters.get("state"))
+                    || !first.nonce().equals(parameters.get("nonce"))
+                    || !first.codeChallenge().equals(parameters.get("code_challenge"))
+                    || !"S256".equals(parameters.get("code_challenge_method"))
+                    || !CLIENT.toString().equals(parameters.get("client_id"))
+                    || !REDIRECT.toString().equals(parameters.get("redirect_uri"))
+                    || !"code".equals(parameters.get("response_type"))
+                    || !"openid".equals(parameters.get("scope"))) {
+                throw new AssertionError("Invalid authorization request");
+            }
             rejects(() -> repository.consume(connection, "different-session", first.state()));
             rejects(() -> repository.consume(connection, SESSION, "wrong"));
             var consumed = repository.consume(connection, SESSION, first.state());
@@ -44,11 +69,11 @@ public final class OidcTransactionRepositoryTest {
                 throw new AssertionError("Unexpected redirect");
             }
             String challenge = CodeChallenge.compute(CodeChallengeMethod.S256,
-                    new CodeVerifier(consumed.codeVerifier())).getValue();
+                    new CodeVerifier(consumed.consumeCodeVerifier(TENANT, CLIENT))).getValue();
             if (!first.codeChallenge().equals(challenge)) {
                 throw new AssertionError("PKCE challenge does not match verifier");
             }
-            rejects(consumed::codeVerifier);
+            rejects(() -> consumed.consumeCodeVerifier(TENANT, CLIENT));
             rejects(() -> repository.consume(connection, SESSION, first.state()));
 
             var key = new RSAKeyGenerator(2048).keyID("fixture").generate();
@@ -66,7 +91,7 @@ public final class OidcTransactionRepositoryTest {
                 throw new AssertionError("Unexpected verified object ID");
             }
             rejects(() -> verifier.verify(jwt.serialize(), consumed));
-            rejects(consumed::codeVerifier);
+            rejects(() -> consumed.consumeCodeVerifier(TENANT, CLIENT));
 
             var old = repository.begin(connection, SESSION, TENANT, CLIENT, REDIRECT);
             var current = repository.begin(connection, SESSION, TENANT, CLIENT, REDIRECT);

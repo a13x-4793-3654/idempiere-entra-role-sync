@@ -7,6 +7,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
+import org.adempiere.util.ServerContext;
 import org.compiere.model.MRole;
 import org.compiere.util.DB;
 import org.compiere.util.Env;
@@ -27,9 +28,9 @@ public final class ManagedRoleSynchronizerLab implements BundleActivator {
             try {
                 Thread.sleep(15000);
                 runTests();
-                System.out.println("MANAGED_ROLE_LAB_V8_PASS");
+                System.out.println("MANAGED_ROLE_LAB_CONTEXT_FINAL_PASS");
             } catch (Throwable failure) {
-                System.err.println("MANAGED_ROLE_LAB_V8_FAIL");
+                System.err.println("MANAGED_ROLE_LAB_CONTEXT_FINAL_FAIL");
                 failure.printStackTrace();
             }
         }, "managed-role-lab");
@@ -74,6 +75,41 @@ public final class ManagedRoleSynchronizerLab implements BundleActivator {
         equal(ManagedRoleSynchronizer.Result.APPLIED, both.synchronize(first), "initial sync");
         equal(2, assignments(102, "Y"), "both roles granted");
         equal(2, ownership(102), "both grants tracked");
+        Properties originalContext = ServerContext.getCurrentInstance();
+        var isolated = new ManagedRoleSynchronizer(ctx, (identity, groups) -> {
+            if (ServerContext.getCurrentInstance() == originalContext) {
+                throw new AssertionError("Synchronization reused the caller's context");
+            }
+            Env.setContext(originalContext, Env.AD_USER_ID, 103);
+            return groups;
+        }, system, client, 11);
+        try {
+            equal(ManagedRoleSynchronizer.Result.APPLIED, isolated.synchronize(first), "isolated sync");
+            if (ServerContext.getCurrentInstance() != originalContext) {
+                throw new AssertionError("Synchronization did not restore the caller's context");
+            }
+            equal(2, assignments(102, "Y"), "caller context change did not alter synchronized roles");
+        } finally {
+            Env.setContext(ctx, Env.AD_USER_ID, 100);
+        }
+        Env.setContext(ctx, Env.AD_CLIENT_ID, "");
+        try {
+            both.synchronize(first);
+            throw new AssertionError("A missing actor client must be rejected");
+        } catch (SecurityException expected) {
+            equal(2, assignments(102, "Y"), "missing actor client did not modify assignments");
+        } finally {
+            Env.setContext(ctx, Env.AD_CLIENT_ID, 0);
+        }
+        Env.setContext(ctx, Env.AD_ROLE_ID, "");
+        try {
+            both.synchronize(first);
+            throw new AssertionError("A missing actor role must be rejected");
+        } catch (SecurityException expected) {
+            equal(2, assignments(102, "Y"), "missing actor role did not modify assignments");
+        } finally {
+            Env.setContext(ctx, Env.AD_ROLE_ID, 0);
+        }
         equal(ManagedRoleSynchronizer.Result.APPLIED, clientOnly.synchronize(first), "group removal");
         equal(1, assignments(102, "Y"), "only one role remains active");
         equal(ManagedRoleSynchronizer.Result.MEMBERSHIP_UNAVAILABLE, unavailable.synchronize(first), "outage");
@@ -102,7 +138,14 @@ public final class ManagedRoleSynchronizerLab implements BundleActivator {
             throw new AssertionError("Interrupted status was not restored");
         }
 
+        DB.executeUpdateEx("""
+                INSERT INTO adempiere.ad_user_roles
+                    (ad_user_id, ad_role_id, ad_client_id, ad_org_id, createdby, updatedby, ad_user_roles_uu)
+                VALUES (103, 0, 0, 0, 100, 100, '00000000-0000-0000-0000-000000000009')
+                """, null);
         concurrentSync(first, system, client);
+        equal(100, Env.getAD_User_ID(ctx), "worker contexts do not change the parent actor");
+        DB.executeUpdateEx("DELETE FROM adempiere.ad_user_roles WHERE ad_user_id=103 AND ad_role_id=0", null);
         equal(0, assignments(102, "Y"), "later synchronization wins");
         both.synchronize(first);
 
@@ -126,8 +169,38 @@ public final class ManagedRoleSynchronizerLab implements BundleActivator {
             throw new AssertionError("A changed actor context must fail");
         } catch (SecurityException expected) {
             equal(2, assignments(102, "Y"), "context change did not modify assignments");
+            if (ServerContext.getCurrentInstance() != originalContext) {
+                throw new AssertionError("Failure did not restore the caller's context");
+            }
         } finally {
             Env.setContext(ctx, Env.AD_USER_ID, 100);
+        }
+
+        var swappedContext = new ManagedRoleSynchronizer(ctx, (identity, groups) -> {
+            Properties replacement = new Properties();
+            replacement.putAll(ServerContext.getCurrentInstance());
+            ServerContext.setCurrentInstance(replacement);
+            return groups;
+        }, system, client, 11);
+        try {
+            swappedContext.synchronize(first);
+            throw new AssertionError("A replaced actor context must fail");
+        } catch (SecurityException expected) {
+            equal(2, assignments(102, "Y"), "context replacement did not modify assignments");
+            if (ServerContext.getCurrentInstance() != originalContext) {
+                throw new AssertionError("Context replacement did not restore the caller's context");
+            }
+        }
+
+        var changedOrganization = new ManagedRoleSynchronizer(ctx, (identity, groups) -> {
+            Env.setContext(ctx, Env.AD_ORG_ID, 11);
+            return groups;
+        }, system, client, 11);
+        try {
+            changedOrganization.synchronize(first);
+            throw new AssertionError("A changed organization must fail");
+        } catch (SecurityException expected) {
+            equal(2, assignments(102, "Y"), "organization change did not modify assignments");
         }
 
         DB.executeUpdateEx("""
@@ -144,6 +217,12 @@ public final class ManagedRoleSynchronizerLab implements BundleActivator {
         }
 
         Env.setContext(ctx, Env.AD_CLIENT_ID, 11);
+        try {
+            both.synchronize(first);
+            throw new AssertionError("A non-system actor context must be rejected");
+        } catch (SecurityException expected) {
+            equal(2, assignments(102, "Y"), "non-system actor context did not modify assignments");
+        }
         Env.setContext(ctx, Env.AD_USER_ID, 102);
         Env.setContext(ctx, Env.AD_ROLE_ID, 103);
         try {
@@ -195,7 +274,7 @@ public final class ManagedRoleSynchronizerLab implements BundleActivator {
         Thread second = worker(identity, system, client, (user, groups) -> {
             secondEntered.countDown();
             return Set.of();
-        }, failure, 100, secondStarted);
+        }, failure, 103, secondStarted);
         first.start();
         try {
             if (!firstEntered.await(5, TimeUnit.SECONDS)) {
@@ -228,6 +307,7 @@ public final class ManagedRoleSynchronizerLab implements BundleActivator {
             AdministrativeAccessGate.MembershipSource membership, AtomicReference<Throwable> failure,
             int actor, CountDownLatch started) {
         return new Thread(() -> {
+            ServerContext.setCurrentInstance(new Properties());
             try {
                 Properties ctx = Env.getCtx();
                 Env.setContext(ctx, Env.AD_CLIENT_ID, 0);
@@ -240,6 +320,8 @@ public final class ManagedRoleSynchronizerLab implements BundleActivator {
                 new ManagedRoleSynchronizer(ctx, membership, system, client, 11).synchronize(identity);
             } catch (Throwable problem) {
                 failure.compareAndSet(null, problem);
+            } finally {
+                ServerContext.dispose();
             }
         }, "managed-role-lab-worker");
     }

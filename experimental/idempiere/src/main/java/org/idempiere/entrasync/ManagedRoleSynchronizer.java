@@ -10,9 +10,11 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.logging.Logger;
 
+import org.adempiere.util.ServerContext;
 import org.compiere.model.MRole;
 import org.compiere.model.MUserRoles;
 import org.compiere.util.Env;
+import org.compiere.util.Ini;
 import org.compiere.util.Trx;
 
 /**
@@ -59,15 +61,43 @@ public final class ManagedRoleSynchronizer {
     /**
      * The caller must run as a separately authenticated, trusted system-client
      * advanced iDempiere role. The membership source must use tenant-specific
-     * credentials and bounded timeouts.
+     * credentials and bounded timeouts. The caller must establish its own
+     * authenticated actor context before invoking this method.
      * An error does not invalidate already-running sessions.
      */
     public Result synchronize(AdministrativeAccessGate.Identity identity) throws SQLException {
         Objects.requireNonNull(identity, "identity");
-        MRole actorRole = MRole.getDefault();
+        if (Ini.isClient() || Env.getCtx() != context) {
+            throw new SecurityException("Managed role synchronization requires a server context");
+        }
+        Properties previous = ServerContext.getCurrentInstance();
+        Properties isolated = new Properties();
+        // Do not share mutable context objects, including cached roles, with other threads.
+        synchronized (previous) {
+            for (var entry : previous.entrySet()) {
+                if (entry.getKey() instanceof String name && entry.getValue() instanceof String value) {
+                    isolated.setProperty(name, value);
+                }
+            }
+        }
+        ServerContext.setCurrentInstance(isolated);
+        try {
+            return synchronizeInCurrentContext(identity, isolated);
+        } finally {
+            ServerContext.setCurrentInstance(previous);
+        }
+    }
+
+    private Result synchronizeInCurrentContext(AdministrativeAccessGate.Identity identity, Properties isolated)
+            throws SQLException {
         int actorUserId = Env.getAD_User_ID(context);
-        if (Env.getCtx() != context || actorRole == null || !actorRole.isAccessAdvanced()
-                || actorRole.getAD_Client_ID() != 0 || actorUserId <= 0 || actorUserId == identity.userId()) {
+        if (Env.getCtx() != context || !isSystemContext()
+                || Env.getContext(context, Env.AD_ROLE_ID).isEmpty()
+                || actorUserId <= 0 || actorUserId == identity.userId()) {
+            throw new SecurityException("Managed role synchronization requires a separate system actor");
+        }
+        MRole actorRole = MRole.getDefault();
+        if (actorRole == null || !actorRole.isAccessAdvanced() || actorRole.getAD_Client_ID() != 0) {
             throw new SecurityException("Managed role synchronization requires a separate system actor");
         }
 
@@ -106,13 +136,13 @@ public final class ManagedRoleSynchronizer {
                     LOG.warning("Entra membership unavailable; attempting to disable owned assignments");
                 }
             }
-            requireContext(actorUserId, actorRole.getAD_Role_ID());
+            requireContext(isolated, actorUserId, actorRole.getAD_Role_ID());
             apply(connection, transactionName, identity, systemRole,
                     memberOf.contains(systemRole.groupId()));
-            requireContext(actorUserId, actorRole.getAD_Role_ID());
+            requireContext(isolated, actorUserId, actorRole.getAD_Role_ID());
             apply(connection, transactionName, identity, clientRole,
                     memberOf.contains(clientRole.groupId()));
-            requireContext(actorUserId, actorRole.getAD_Role_ID());
+            requireContext(isolated, actorUserId, actorRole.getAD_Role_ID());
             if (outcome == Result.APPLIED && !fresh(started)) {
                 throw new SQLException("Membership became stale during synchronization");
             }
@@ -142,11 +172,18 @@ public final class ManagedRoleSynchronizer {
         }
     }
 
-    private void requireContext(int userId, int roleId) {
-        if (Env.getCtx() != context || Env.getAD_User_ID(context) != userId
+    private void requireContext(Properties isolated, int userId, int roleId) {
+        if (ServerContext.getCurrentInstance() != isolated || Env.getCtx() != context
+                || !isSystemContext() || Env.getContext(context, Env.AD_ROLE_ID).isEmpty()
+                || Env.getAD_User_ID(context) != userId
                 || Env.getAD_Role_ID(context) != roleId) {
             throw new SecurityException("Managed role synchronization context changed");
         }
+    }
+
+    private boolean isSystemContext() {
+        return "0".equals(Env.getContext(context, Env.AD_CLIENT_ID))
+                && "0".equals(Env.getContext(context, Env.AD_ORG_ID));
     }
 
     private static void lockActor(Connection connection, int userId, int roleId) throws SQLException {

@@ -295,23 +295,28 @@ The experiment serializes checks for a binding with a database lock, including
 the bounded membership request, so delayed checks cannot overwrite a newer
 result. This holds database locks during network I/O; source timeouts, lock
 contention, monitoring, database permissions and recovery require further
-design. In the isolated OSGi background-thread test, different actors shared
-the default environment context; the synchronizer rejected the changed
-context. These checks cannot detect a context that changes and changes back
-between checks, so they do not establish safe concurrency. A real scheduler
-needs a verified isolated context per worker. The ownership table must not be
-writable by untrusted users, and neither it nor the Java code supplies the
-missing login and per-operation authorization
-hooks. In particular, changing or disabling assignments does not stop existing
+design. The target's `ServerContext` uses an inheritable thread-local: child
+threads can share their parent's context. The experiment copies only explicit
+string properties into a fresh thread context for each synchronization, checks
+the explicit system Client, organization, role, actor and context, and
+restores the caller's context afterward. It still relies on the caller to
+establish and authenticate the actor before copying; it cannot detect every
+transient change, including
+changes made by child threads inheriting the new context. These checks do not
+establish safe scheduler concurrency or authentication. The ownership table
+must not be writable by untrusted users, and neither it nor the Java code
+supplies the missing login and per-operation authorization hooks. In
+particular, changing or disabling assignments does not stop existing
 sessions, API requests, jobs or in-flight transactions. Do not apply the SQL
 or enable this experiment in production.
 
 The test bundle in `experimental/idempiere/src/test` is for the disposable
 target-build sample database only. It exercises grants, group removal,
-membership failure and interruption, inactive bindings, concurrent checks,
-manual-assignment conflicts and actor authorization using the target
-`MUserRoles` model. The isolated sample seed required compatibility changes to
-four operator declarations before migration to build `13.0.0.202603090043`.
+membership failure and interruption, inactive bindings, concurrent checks
+with distinct actors, context restoration, manual-assignment conflicts and
+actor authorization using the target `MUserRoles` model. The isolated sample
+seed required compatibility changes to four operator declarations before
+migration to build `13.0.0.202603090043`.
 These checks do not demonstrate authentication, live session revocation,
 emergency access or interoperability with a real Entra tenant.
 

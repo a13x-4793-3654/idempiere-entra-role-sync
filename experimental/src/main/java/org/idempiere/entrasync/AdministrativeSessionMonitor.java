@@ -1,5 +1,7 @@
 package org.idempiere.entrasync;
 
+import java.sql.Connection;
+import java.sql.SQLException;
 import java.time.Duration;
 import java.util.Objects;
 import java.util.concurrent.ScheduledExecutorService;
@@ -84,6 +86,23 @@ public final class AdministrativeSessionMonitor implements AutoCloseable {
     public boolean matches(AdministrativeAccessGate.Identity authenticatedIdentity, int requestedRole,
             int requestedClient) {
         return identity.equals(authenticatedIdentity) && role == requestedRole && client == requestedClient;
+    }
+
+    /**
+     * Experimental commit boundary for a caller-owned transaction. This only
+     * serializes commit with this monitor's refresh/close; it does not prevent
+     * direct commits, cover other nodes or bound a blocked commit. On denial
+     * the caller must roll back and handle any failure as an unknown outcome.
+     */
+    public synchronized void commitUnderLocalMonitor(Connection connection) throws SQLException {
+        Objects.requireNonNull(connection, "connection");
+        if (connection.isClosed() || connection.getAutoCommit()) {
+            throw new SQLException("An open non-autocommit transaction is required");
+        }
+        if (!authorize()) {
+            throw new SecurityException("Managed transaction commit denied");
+        }
+        connection.commit();
     }
 
     private void refresh() {

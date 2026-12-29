@@ -89,6 +89,16 @@ practical login exploit, safe identity
 binding, or enforcement in a running Web UI. Both pinned images must already
 be available locally; the lab publishes no ports and removes its own resources.
 
+The same fixture also uses an experimental local monitor-controlled commit for
+a second transaction. After the simulated refresh detects removal, that commit
+is denied and the fixture explicitly rolls back; a separate connection confirms
+the row is absent. This is not an iDempiere transaction hook: direct commits,
+other sessions and nodes, jobs, external side effects, and rollback failure are
+not controlled. A concurrent local commit holds the monitor lock and delays
+refresh or close until commit returns, potentially beyond the freshness limit.
+Commit failures can have unknown outcomes. Do not use this experiment for access
+control or infer a revocation deadline from it.
+
 `VerifiedWebIdentity`, `BoundLoginValidator`, and `ManagedWebSessionFilter`
 are experimental components, not installed or registered in iDempiere.
 The callback fixture tests a verified mock identity stored in a server-side

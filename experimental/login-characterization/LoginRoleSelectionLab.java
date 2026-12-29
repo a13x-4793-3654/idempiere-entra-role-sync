@@ -212,6 +212,7 @@ public final class LoginRoleSelectionLab {
                 gate, principal.identity(), 20, 40, scheduler, System::nanoTime);
         var server = new Server(new InetSocketAddress("127.0.0.1", 0));
         var operationStarted = new CountDownLatch(1);
+        var guardedStarted = new CountDownLatch(1);
         var releaseOperation = new CountDownLatch(1);
         var completedAfterRevocation = new AtomicInteger();
         var context = new ServletContextHandler(ServletContextHandler.SESSIONS);
@@ -237,17 +238,30 @@ public final class LoginRoleSelectionLab {
                 } else if ("/revoke".equals(request.getPathInfo())) {
                     membership.set(Set.of());
                     scheduler.runRefresh();
-                } else if ("/inflight".equals(request.getPathInfo())) {
+                } else if ("/inflight".equals(request.getPathInfo())
+                        || "/guarded".equals(request.getPathInfo())) {
+                    boolean guarded = "/guarded".equals(request.getPathInfo());
                     try (Connection connection = DriverManager.getConnection(URL, "guard_lab", "");
                             var statement = connection.createStatement()) {
                         connection.setAutoCommit(false);
-                        statement.executeUpdate("INSERT INTO adempiere.inflight_fixture VALUES (1)");
-                        operationStarted.countDown();
+                        statement.executeUpdate("INSERT INTO adempiere.inflight_fixture VALUES ("
+                                + (guarded ? 2 : 1) + ")");
+                        (guarded ? guardedStarted : operationStarted).countDown();
                         if (!releaseOperation.await(5, TimeUnit.SECONDS)) {
                             throw new IllegalStateException("Fixture operation timed out");
                         }
-                        connection.commit();
-                        if (membership.get().isEmpty()) completedAfterRevocation.incrementAndGet();
+                        if (guarded) {
+                            try {
+                                monitor.commitUnderLocalMonitor(connection);
+                            } catch (SecurityException denied) {
+                                connection.rollback();
+                                response.setStatus(403);
+                                return;
+                            }
+                        } else {
+                            connection.commit();
+                            if (membership.get().isEmpty()) completedAfterRevocation.incrementAndGet();
+                        }
                     } catch (InterruptedException failure) {
                         Thread.currentThread().interrupt();
                         throw new IllegalStateException("Fixture operation interrupted", failure);
@@ -274,8 +288,11 @@ public final class LoginRoleSelectionLab {
             var pending = client.sendAsync(HttpRequest.newBuilder(
                     URI.create("http://127.0.0.1:" + port + "/inflight")).GET().build(),
                     HttpResponse.BodyHandlers.discarding());
-            if (!operationStarted.await(5, TimeUnit.SECONDS)) {
-                throw new AssertionError("Operation did not start, HTTP status "
+            var guarded = client.sendAsync(HttpRequest.newBuilder(
+                    URI.create("http://127.0.0.1:" + port + "/guarded")).GET().build(),
+                    HttpResponse.BodyHandlers.discarding());
+            if (!operationStarted.await(5, TimeUnit.SECONDS) || !guardedStarted.await(5, TimeUnit.SECONDS)) {
+                throw new AssertionError("Operations did not start, HTTP status "
                         + (pending.isDone() ? pending.get(1, TimeUnit.SECONDS).statusCode() : "pending"));
             }
             var revoked = client.send(HttpRequest.newBuilder(
@@ -287,17 +304,27 @@ public final class LoginRoleSelectionLab {
             releaseOperation.countDown();
             if (revoked.statusCode() != 200 || denied.statusCode() != 403
                     || pending.get(5, TimeUnit.SECONDS).statusCode() != 200
+                    || guarded.get(5, TimeUnit.SECONDS).statusCode() != 403
                     || completedAfterRevocation.get() != 1) {
                 throw new AssertionError("Unexpected revocation or in-flight behavior");
             }
             try (Connection connection = open(); var statement = connection.createStatement();
-                    var result = statement.executeQuery("SELECT count(*) FROM adempiere.inflight_fixture")) {
+                    var result = statement.executeQuery(
+                            "SELECT count(*) FROM adempiere.inflight_fixture WHERE id=1")) {
                 if (!result.next() || result.getInt(1) != 1) {
                     throw new AssertionError("In-flight fixture transaction did not commit");
                 }
             }
+            try (Connection connection = open(); var statement = connection.createStatement();
+                    var result = statement.executeQuery(
+                            "SELECT count(*) FROM adempiere.inflight_fixture WHERE id=2")) {
+                if (!result.next() || result.getInt(1) != 0) {
+                    throw new AssertionError("Denied fixture transaction was committed");
+                }
+            }
             System.out.println("TARGET_JETTY_SESSION_GUARD_PASS");
             System.out.println("TARGET_JETTY_INFLIGHT_TRANSACTION_COMMITTED_AFTER_REVOCATION");
+            System.out.println("TARGET_JETTY_GUARDED_TRANSACTION_ROLLED_BACK_AFTER_REVOCATION");
         } finally {
             releaseOperation.countDown();
             server.stop();

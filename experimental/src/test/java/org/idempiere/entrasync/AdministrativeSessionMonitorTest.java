@@ -1,5 +1,8 @@
 package org.idempiere.entrasync;
 
+import java.lang.reflect.Proxy;
+import java.sql.Connection;
+import java.sql.SQLException;
 import java.time.Duration;
 import java.util.Set;
 import java.util.UUID;
@@ -35,6 +38,7 @@ public final class AdministrativeSessionMonitorTest {
         handlesFailureAndInterrupt();
         rejectsSlowAndConcurrentRefresh();
         rejectsInFlightAuthorization();
+        serializesLocalCommitAndRevocation();
         startsRealScheduledTask();
         System.out.println("AdministrativeSessionMonitor: all tests passed");
     }
@@ -229,6 +233,74 @@ public final class AdministrativeSessionMonitorTest {
             check(monitor.authorize());
         } finally {
             release.countDown();
+            worker.shutdownNow();
+            scheduler.shutdownNow();
+        }
+    }
+
+    private static void serializesLocalCommitAndRevocation() throws Exception {
+        var clock = new AtomicLong();
+        var scheduler = new ManualScheduler();
+        var membership = new AtomicReference<>(Set.of(SYSTEM_GROUP));
+        var enteredCommit = new CountDownLatch(1);
+        var releaseCommit = new CountDownLatch(1);
+        var commits = new AtomicInteger();
+        var autoCommit = new AtomicBoolean();
+        Connection connection = (Connection) Proxy.newProxyInstance(
+                AdministrativeSessionMonitorTest.class.getClassLoader(), new Class<?>[] {Connection.class},
+                (proxy, method, args) -> switch (method.getName()) {
+                    case "isClosed" -> false;
+                    case "getAutoCommit" -> autoCommit.get();
+                    case "commit" -> {
+                        enteredCommit.countDown();
+                        if (!releaseCommit.await(5, TimeUnit.SECONDS)) {
+                            throw new SQLException("Fixture commit timed out");
+                        }
+                        commits.incrementAndGet();
+                        yield null;
+                    }
+                    default -> throw new AssertionError("Unexpected connection method: " + method.getName());
+                });
+        var worker = Executors.newSingleThreadExecutor();
+        Thread refresh = null;
+        try (var monitor = new AdministrativeSessionMonitor(
+                gate(clock, (identity, groups) -> membership.get()), IDENTITY,
+                SYSTEM_ROLE, 0, scheduler, clock::get)) {
+            scheduler.run();
+            autoCommit.set(true);
+            try {
+                monitor.commitUnderLocalMonitor(connection);
+                throw new AssertionError("Auto-commit must be rejected");
+            } catch (SQLException expected) {
+                check(commits.get() == 0);
+            }
+            autoCommit.set(false);
+            var pending = worker.submit(() -> {
+                monitor.commitUnderLocalMonitor(connection);
+                return null;
+            });
+            check(enteredCommit.await(5, TimeUnit.SECONDS));
+            membership.set(Set.of());
+            refresh = new Thread(scheduler::run);
+            refresh.start();
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (refresh.getState() != Thread.State.BLOCKED) {
+                if (System.nanoTime() - deadline >= 0) throw new AssertionError("Refresh did not wait for commit");
+                Thread.yield();
+            }
+            releaseCommit.countDown();
+            pending.get(5, TimeUnit.SECONDS);
+            refresh.join(5000);
+            check(!refresh.isAlive() && commits.get() == 1);
+            try {
+                monitor.commitUnderLocalMonitor(connection);
+                throw new AssertionError("Revoked transaction must not commit");
+            } catch (SecurityException expected) {
+                check(commits.get() == 1);
+            }
+        } finally {
+            releaseCommit.countDown();
+            if (refresh != null) refresh.join(5000);
             worker.shutdownNow();
             scheduler.shutdownNow();
         }

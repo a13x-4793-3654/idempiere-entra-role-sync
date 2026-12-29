@@ -76,6 +76,49 @@ public final class IdentityBindingRepositoryTest {
             equal(gate.authorize(binding.identity(), 20, 0), AdministrativeAccessGate.Decision.ALLOW);
             equal(gate.authorize(binding.identity(), 30, 40),
                     AdministrativeAccessGate.Decision.ROLE_NOT_ASSIGNED);
+            connection.setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ);
+            connection.setAutoCommit(false);
+            try {
+                expectAutoCommitRequired(() -> repository.isCurrentBinding(connection, binding.identity(), 40));
+                expectAutoCommitRequired(() -> repository.findByVerifiedIdentity(connection, verified));
+                expectAutoCommitRequired(() -> roles.isAssigned(connection, binding.identity(), 40, 20, 0));
+                equal(gate.authorize(binding.identity(), 20, 0),
+                        AdministrativeAccessGate.Decision.BINDING_UNAVAILABLE);
+                var roleGate = new AdministrativeAccessGate(binding.identity(), group, clientGroup,
+                        20, 30, 40, (identity, groups) -> Set.of(group),
+                        (identity, client) -> true,
+                        (identity, managed, role, client) ->
+                                roles.isAssigned(connection, identity, managed, role, client),
+                        () -> 0);
+                equal(roleGate.authorize(binding.identity(), 20, 0),
+                        AdministrativeAccessGate.Decision.ROLE_ASSIGNMENT_UNAVAILABLE);
+            } finally {
+                connection.rollback();
+                connection.setAutoCommit(true);
+                connection.setTransactionIsolation(Connection.TRANSACTION_READ_COMMITTED);
+            }
+            try (Connection writer = DriverManager.getConnection(url, user, password);
+                    Statement changes = writer.createStatement()) {
+                connection.setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ);
+                connection.setAutoCommit(false);
+                try {
+                    try (var snapshot = connection.createStatement();
+                            var result = snapshot.executeQuery("SELECT count(*) FROM adempiere.ad_user_roles")) {
+                        if (!result.next()) throw new AssertionError("Snapshot was not established");
+                    }
+                    changes.executeUpdate("UPDATE adempiere.ad_user_roles SET isactive='N' WHERE ad_user_id=10");
+                    expectAutoCommitRequired(() -> roles.isAssigned(connection, binding.identity(), 40, 20, 0));
+                } finally {
+                    connection.rollback();
+                    connection.setAutoCommit(true);
+                    connection.setTransactionIsolation(Connection.TRANSACTION_READ_COMMITTED);
+                }
+                equal(roles.isAssigned(connection, binding.identity(), 40, 20, 0), false);
+                changes.executeUpdate("UPDATE adempiere.ad_user_roles SET isactive='Y' WHERE ad_user_id=10");
+                changes.executeUpdate("UPDATE adempiere.x_entra_identity_binding SET is_active=false");
+                equal(repository.isCurrentBinding(connection, binding.identity(), 40), false);
+                changes.executeUpdate("UPDATE adempiere.x_entra_identity_binding SET is_active=true");
+            }
             sql.executeUpdate("UPDATE adempiere.ad_user_roles SET isactive='N' WHERE ad_user_id=10");
             equal(gate.authorize(binding.identity(), 20, 0),
                     AdministrativeAccessGate.Decision.ROLE_NOT_ASSIGNED);
@@ -244,6 +287,18 @@ public final class IdentityBindingRepositoryTest {
             return;
         }
         throw new AssertionError("Expected a blocked database query to time out");
+    }
+
+    private static void expectAutoCommitRequired(SqlOperation operation) throws SQLException {
+        try {
+            operation.run();
+        } catch (SQLException expected) {
+            if (!"Authorization lookup requires auto-commit".equals(expected.getMessage())) {
+                throw expected;
+            }
+            return;
+        }
+        throw new AssertionError("Expected a transactional authorization lookup to fail");
     }
 
     @FunctionalInterface

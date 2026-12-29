@@ -7,11 +7,17 @@ import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+
+import javax.sql.DataSource;
 
 import com.zaxxer.hikari.HikariDataSource;
 import org.compiere.util.Trx;
 import org.compiere.util.TrxEventListener;
+import org.postgresql.ds.PGSimpleDataSource;
 
 /**
  * Destructive, disposable-DB characterization of the target Trx, not a production
@@ -36,9 +42,12 @@ public final class TransactionFailureLab {
         guardedPoolAbort(AbortMode.REAL);
         guardedPoolAbort(AbortMode.THROW);
         guardedPoolAbort(AbortMode.NOOP);
+        physicalPoolFailure(AbortMode.REAL);
+        physicalPoolFailure(AbortMode.THROW);
+        physicalPoolFailure(AbortMode.NOOP);
         timeoutMonitorClosesWithCommit();
         afterCommitFailureCannotBeRolledBack();
-        System.out.println("TRANSACTION_FAILURE_LAB_PASS cases=10; no production safety claim");
+        System.out.println("TRANSACTION_FAILURE_LAB_PASS cases=13; no production safety claim");
     }
 
     private static Connection open() throws SQLException {
@@ -66,6 +75,26 @@ public final class TransactionFailureLab {
             statement.setInt(1, id);
             try (var result = statement.executeQuery()) {
                 require(result.next() && result.getInt(1) == expected, "Unexpected committed row count");
+            }
+        }
+    }
+
+    private static int backendPid(Connection connection) throws SQLException {
+        try (var statement = connection.createStatement();
+                var result = statement.executeQuery("SELECT pg_backend_pid()")) {
+            require(result.next(), "Backend PID missing");
+            return result.getInt(1);
+        }
+    }
+
+    private static void requireIdleTransaction(int backend) throws SQLException {
+        try (Connection observer = open();
+                var statement = observer.prepareStatement(
+                        "SELECT state FROM pg_stat_activity WHERE pid=?")) {
+            statement.setInt(1, backend);
+            try (var result = statement.executeQuery()) {
+                require(result.next() && "idle in transaction".equals(result.getString(1)),
+                        "Failed close did not leave an unresolved backend");
             }
         }
     }
@@ -111,12 +140,7 @@ public final class TransactionFailureLab {
     private static void guardedAbort(AbortMode mode) throws Exception {
         int id = 3 + mode.ordinal();
         try (Connection raw = open()) {
-            int backend;
-            try (var statement = raw.createStatement();
-                    var result = statement.executeQuery("SELECT pg_backend_pid()")) {
-                require(result.next(), "Backend PID missing");
-                backend = result.getInt(1);
-            }
+            int backend = backendPid(raw);
             Faults faults = new Faults(raw, true, mode);
             Trx trx = transaction(faults.connection());
             try {
@@ -133,15 +157,7 @@ public final class TransactionFailureLab {
                 require(raw.isClosed(), "Direct JDBC abort did not close the connection");
             } else {
                 require(!raw.isClosed(), "Injected abort failure unexpectedly closed the connection");
-                try (Connection observer = open();
-                        var statement = observer.prepareStatement(
-                                "SELECT state FROM pg_stat_activity WHERE pid=?")) {
-                    statement.setInt(1, backend);
-                    try (var result = statement.executeQuery()) {
-                        require(result.next() && "idle in transaction".equals(result.getString(1)),
-                                "Failed abort did not leave an unresolved backend");
-                    }
-                }
+                requireIdleTransaction(backend);
                 // Model an underlying pool retaining/resetting the physical connection.
                 // This bypasses the outer proxy; no deployed pool is exercised here.
                 raw.setAutoCommit(true);
@@ -224,6 +240,96 @@ public final class TransactionFailureLab {
         }
         System.out.println("PASS guarded_hikari_" + mode
                 + "_held_until_caller_close (injected outer rollback failure only)");
+    }
+
+    private static void physicalPoolFailure(AbortMode mode) throws Exception {
+        int id = 11 + mode.ordinal();
+        int backend = -1;
+        var physical = new AtomicReference<Connection>();
+        var armed = new AtomicBoolean();
+        var closeAttempted = new CountDownLatch(1);
+        PGSimpleDataSource source = new PGSimpleDataSource();
+        source.setURL(URL);
+        source.setUser("guard_lab");
+        DataSource faultySource = (DataSource) Proxy.newProxyInstance(
+                TransactionFailureLab.class.getClassLoader(), new Class<?>[] { DataSource.class },
+                (proxy, method, args) -> {
+                    Object value = invoke(source, method, args);
+                    if (!(value instanceof Connection connection)) {
+                        return value;
+                    }
+                    physical.compareAndSet(null, connection);
+                    return Proxy.newProxyInstance(TransactionFailureLab.class.getClassLoader(),
+                            new Class<?>[] { Connection.class }, (p, called, arguments) -> {
+                                if (armed.get() && connection == physical.get()) {
+                                    if ("rollback".equals(called.getName())) {
+                                        throw new SQLException("injected physical rollback failure", "08006");
+                                    }
+                                    if ("close".equals(called.getName())) {
+                                        try {
+                                            if (mode == AbortMode.THROW) {
+                                                throw new SQLException("injected physical close failure");
+                                            }
+                                            if (mode == AbortMode.NOOP) {
+                                                return null;
+                                            }
+                                            return invoke(connection, called, arguments);
+                                        } finally {
+                                            closeAttempted.countDown();
+                                        }
+                                    }
+                                }
+                                return invoke(connection, called, arguments);
+                            });
+                });
+        try {
+            try (HikariDataSource pool = new HikariDataSource()) {
+                pool.setDataSource(faultySource);
+                pool.setMaximumPoolSize(1);
+                pool.setConnectionTimeout(500);
+                pool.setInitializationFailTimeout(5000);
+                try (Connection pooled = pool.getConnection()) {
+                    backend = backendPid(pooled);
+                    pooled.setAutoCommit(false);
+                    insert(pooled, id);
+                    armed.set(true);
+                    try {
+                        pooled.rollback();
+                        throw new AssertionError("Physical rollback failure was not injected");
+                    } catch (SQLException expected) {
+                        require("08006".equals(expected.getSQLState()), "Unexpected rollback failure");
+                    }
+                    require(closeAttempted.await(5, TimeUnit.SECONDS), "Pool did not close broken connection");
+                    require(pooled.isClosed(), "Pool did not discard broken logical connection");
+                    rows(id, 0);
+                    if (mode == AbortMode.REAL) {
+                        require(physical.get().isClosed(), "Physical close did not complete");
+                    } else {
+                        require(!physical.get().isClosed(), "Failed close unexpectedly ended physical session");
+                    }
+                }
+            }
+            if (mode != AbortMode.REAL) {
+                requireIdleTransaction(backend);
+            }
+        } finally {
+            Connection connection = physical.get();
+            if (connection != null && !connection.isClosed()) {
+                connection.rollback();
+                connection.close();
+            }
+        }
+        rows(id, 0);
+        System.out.println("PASS physical_hikari_" + mode
+                + "_logical_eviction (synthetic driver failure)");
+    }
+
+    private static Object invoke(Object target, Method method, Object[] arguments) throws Throwable {
+        try {
+            return method.invoke(target, arguments);
+        } catch (InvocationTargetException problem) {
+            throw problem.getCause();
+        }
     }
 
     private static void afterCommitFailureCannotBeRolledBack() throws Exception {

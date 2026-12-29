@@ -9,6 +9,8 @@ import java.util.Objects;
 /**
  * Experimental Web UI role-assignment check, not an authorization hook.
  * The caller must pass an identity obtained through verified authentication.
+ * The connection must be exclusive, in auto-commit mode, and free of any
+ * explicitly started transaction.
  */
 public final class BoundRoleRepository {
     private static final String ASSIGNED = """
@@ -43,6 +45,9 @@ public final class BoundRoleRepository {
         Objects.requireNonNull(identity, "identity");
         if (managedClientId <= 0 || roleId < 0 || roleClientId < 0) {
             throw new IllegalArgumentException("Invalid role or client");
+        }
+        if (!connection.getAutoCommit()) {
+            throw new SQLException("Authorization lookup requires auto-commit");
         }
         try (PreparedStatement statement = connection.prepareStatement(ASSIGNED)) {
             statement.setQueryTimeout(5);

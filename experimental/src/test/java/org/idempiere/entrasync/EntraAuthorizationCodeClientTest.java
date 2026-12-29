@@ -159,16 +159,7 @@ public final class EntraAuthorizationCodeClientTest {
                 if (!OBJECT.equals(identity.objectId())) {
                     throw new AssertionError("Unexpected identity");
                 }
-                try (var appDb = DriverManager.getConnection(required("LAB_JDBC_URL"),
-                        required("LAB_DB_USER"), required("LAB_DB_PASSWORD"))) {
-                    appDb.setAutoCommit(false);
-                    try {
-                        exerciseBoundPolicy(appDb, identity);
-                    } finally {
-                        appDb.rollback();
-                    }
-                }
-                createLoginBinding(connection);
+                exerciseBoundPolicy(connection, identity);
                 var coordinator = new EntraLoginCoordinator(
                         transactions, client, new IdentityBindingRepository());
                 challenge = transactions.begin(connection, SESSION, TENANT, CLIENT, REDIRECT);
@@ -267,27 +258,6 @@ public final class EntraAuthorizationCodeClientTest {
         } finally {
             server.stop(0);
             executor.shutdownNow();
-        }
-    }
-
-    private static void createLoginBinding(Connection connection) throws Exception {
-        try (var sql = connection.createStatement()) {
-            sql.executeUpdate("""
-                    INSERT INTO adempiere.ad_client
-                      (ad_client_id, ad_org_id, createdby, updatedby, value, name)
-                    VALUES (40, 0, 0, 0, 'client', 'client')
-                    """);
-            sql.executeUpdate("""
-                    INSERT INTO adempiere.ad_user
-                      (ad_user_id, ad_client_id, ad_org_id, createdby, updatedby, name)
-                    VALUES (10, 40, 0, 0, 0, 'same-name')
-                    """);
-            sql.executeUpdate("""
-                    INSERT INTO adempiere.x_entra_identity_binding
-                      (tenant_id, object_id, ad_user_id, managed_client_id)
-                    VALUES ('00000000-0000-0000-0000-000000000001',
-                            '00000000-0000-0000-0000-000000000003', 10, 40)
-                    """);
         }
     }
 

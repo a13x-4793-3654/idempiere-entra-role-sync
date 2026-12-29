@@ -16,21 +16,23 @@ Client or accounting data are out of scope.
 * Two distinct Entra security groups govern two explicitly configured iDempiere
   roles: system administrator and a particular enterprise Client administrator.
   Membership in either group must not imply membership in the other.
-* Verify membership at login and recheck while access is in use, at an interval of
-  five minutes. Group removal must revoke the relevant role and stop its use in
-  already-authenticated sessions, not merely hide the role at the next login.
+* Verify membership at login and recheck while access is in use every four
+  minutes, with a five-minute freshness limit. Group removal must revoke the
+  relevant role and stop its use in already-authenticated sessions, not merely
+  hide the role at the next login.
 * Identity must be bound to the correct iDempiere user and Client using a verified,
   immutable Entra tenant/object identity, not a mutable email or display name.
 * Missing identity, invalid configuration, failed or stale checks, and unavailable
   services must fail closed for managed administrative access. Normal access and a
   protected emergency administration path must be considered separately.
 
-Five minutes is the requested **check interval**, not a proven upper bound from
-group removal to denial. Directory propagation, check duration, outages, concurrent
-work, and session enforcement affect the actual time. Microsoft notes that Graph
-does not publish latency targets for transitive membership checks; dynamic groups
-can take much longer to update. The product owner must decide whether this risk is
-acceptable and whether nested or dynamic group membership is permitted.
+The selected four-minute **check interval** and five-minute freshness limit are
+not a proven upper bound from group removal to denial. Directory propagation,
+check duration, outages, concurrent work, and session enforcement affect the
+actual time. Microsoft notes that Graph does not publish latency targets for
+transitive membership checks; dynamic groups can take much longer to update.
+The product owner must decide whether this risk is acceptable and whether nested
+or dynamic group membership is permitted.
 
 ## What the upstream code establishes
 
@@ -139,6 +141,11 @@ changes under DBA control. Resume only after the cause and permissions are
 verified, the independent emergency path is exercised, and the affected
 access paths and nodes are checked. Do not automatically retry an indeterminate
 transaction or assume a restart alone reconciles it.
+
+An existing SSH/Docker management terminal has been confirmed usable separately
+from the application. Independence from a host-wide failure, an assigned
+stop/recovery decision-maker, and a tested recovery procedure are not confirmed.
+The terminal alone does not establish a protected or exercised emergency path.
 
 The owner may choose broader isolation when narrower isolation cannot be
 proven, accepting greater disruption. A narrower response requires evidence
@@ -256,10 +263,10 @@ the identity, binding and requested role pass validation. A failed membership
 recheck clears the cached result. This method does not schedule checks or
 stop operations itself.
 `AdministrativeSessionMonitor` is a separate, unconnected prototype which
-schedules refreshes every four minutes to leave margin before the five-minute
-freshness limit. It denies while checking and latches failures, expiry or task
-shutdown until a new monitor is established. Tests use synthetic sessions and
-an injected clock and scheduler. The monitor and gate must use the same
+schedules refreshes every four minutes, as selected, to leave margin before the
+five-minute freshness limit. It denies while checking and latches failures,
+expiry or task shutdown until a new monitor is established. Tests use synthetic
+sessions and an injected clock and scheduler. The monitor and gate must use the same
 monotonic clock. The monitor cannot force callers to check its decision, stop
 an operation already running or provide cross-node enforcement.
 Each authorization also requires a caller-supplied authoritative binding check
@@ -269,6 +276,17 @@ membership cache. These checks are not
 atomic with the operation or with a concurrent binding change. The binding
 and assignment sources must read a fresh committed view, not a long-lived
 transaction snapshot, and must impose appropriate connection and query timeouts.
+The experimental verified-identity, current-binding, and role-assignment
+lookups reject connections whose JDBC auto-commit is disabled. Callers must also
+use an exclusive connection with no explicitly started transaction; an
+auto-commit flag alone cannot establish that an arbitrary driver or wrapper
+provides a fresh committed view. Deployed pool behavior remains unverified.
+The low-level `findByVerifiedClaims` lookup does not enforce freshness and is
+not an authorization or login API.
+Run `.\experimental\run-fresh-binding-lab.ps1` with the pinned Docker images
+already present to test these checks, the mock HTTPS callback, and extracted
+target-seed table definitions on an internal network. The fixture data and
+credentials are synthetic and the script removes its own resources.
 
 This code is **not integrated into iDempiere** and does not update roles, run an
 iDempiere background job, authenticate a user, or interrupt an existing session. Its caller
@@ -386,11 +404,19 @@ rollback failures outside the pool: all three abort outcomes left the connection
 checked out until explicitly closed. With a healthy underlying connection,
 closing it rolled back in the failure/no-op cases; after a real abort, close
 reported an error because the connection was closed. This does not model a
-failed physical rollback or the deployed pool configuration. An injected
-after-commit callback failure also left the database change committed despite
-a subsequent successful rollback.
+failed physical rollback or the deployed pool configuration.
 
-The disposable ten-case lab can be rerun on Windows using
+Another synthetic JDBC wrapper injected SQLSTATE `08006` on physical rollback,
+and either performed, failed, or ignored physical close. The isolated Hikari
+pool discarded its logical connection in all three cases, but PostgreSQL still
+showed an idle transaction after pool shutdown when physical close failed or
+did nothing. The test cleaned up the underlying connection explicitly. These
+are injected driver behaviors, not an observed production failure; logical
+eviction alone does not establish physical termination. An injected after-commit
+callback failure also left the database change committed despite a subsequent
+successful rollback.
+
+The disposable thirteen-case lab can be rerun on Windows using
 `.\experimental\idempiere\run-transaction-failure-lab.ps1` with the pinned
 images already present in Docker. It creates a private network and temporary
 database, and removes only its own resources. The deployed pool's behavior

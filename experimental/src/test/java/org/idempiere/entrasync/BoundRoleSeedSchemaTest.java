@@ -3,7 +3,7 @@ package org.idempiere.entrasync;
 import java.sql.DriverManager;
 import java.util.UUID;
 
-/** Runs against disposable tables extracted from the target seed. */
+/** Writes committed fixture data; run only against disposable target-seed tables. */
 public final class BoundRoleSeedSchemaTest {
     public static void main(String[] args) throws Exception {
         var identity = new AdministrativeAccessGate.Identity(
@@ -11,7 +11,6 @@ public final class BoundRoleSeedSchemaTest {
                 UUID.fromString("00000000-0000-0000-0000-000000000002"), 10);
         try (var connection = DriverManager.getConnection(
                 required("LAB_JDBC_URL"), required("LAB_DB_USER"), required("LAB_DB_PASSWORD"))) {
-            connection.setAutoCommit(false);
             var roles = new BoundRoleRepository();
             if (roles.isAssigned(connection, identity, 40, 20, 0)) {
                 throw new AssertionError("Empty target-schema tables must not grant a role");
@@ -52,8 +51,6 @@ public final class BoundRoleSeedSchemaTest {
                 if (roles.isAssigned(connection, identity, 40, 20, 0)) {
                     throw new AssertionError("Inactive assignment must not grant a role");
                 }
-            } finally {
-                connection.rollback();
             }
         }
         System.out.println("BoundRoleSeedSchemaTest: all tests passed");

@@ -4,6 +4,7 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.time.Instant;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
@@ -56,6 +57,19 @@ public final class IdentityBindingRepository {
                 return Optional.of(binding);
             }
         }
+    }
+
+    public Optional<Binding> findByVerifiedIdentity(Connection connection,
+            EntraIdTokenVerifier.VerifiedIdentity verified) throws SQLException {
+        Objects.requireNonNull(verified, "verified");
+        if (!verified.expiresAt().isAfter(Instant.now())) {
+            throw new SecurityException("Verified identity has expired");
+        }
+        var binding = findByVerifiedClaims(connection, verified.tenantId(), verified.objectId());
+        if (!verified.expiresAt().isAfter(Instant.now())) {
+            throw new SecurityException("Verified identity has expired");
+        }
+        return binding;
     }
 
     public boolean isCurrentBinding(Connection connection, AdministrativeAccessGate.Identity identity,

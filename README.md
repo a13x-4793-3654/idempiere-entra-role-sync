@@ -135,6 +135,24 @@ complete OIDC security, compatibility with Entra, or safe operation across nodes
 The experimental replacement is not included in this repository and is not
 approved for deployment.
 
+`EntraIdTokenVerifier` is a separate, experimental verifier for single-tenant
+Entra v2 ID tokens. It uses the target image's bundled Nimbus implementation
+for RS256 signature, issuer, audience, expiration and nonce validation, then
+checks the tenant/object IDs, token version, `nbf`, `iat` and authorized party.
+It returns the tenant and object IDs only after these checks. Tests use
+in-memory test keys, not Entra or a live JWKS endpoint. The bundled Nimbus
+validator alone did not reject a future `nbf` in this test, so the wrapper
+checks it explicitly.
+
+The experimental binding repository can look up an unexpired result from this
+verifier. Neither is connected to the provider, callback or iDempiere. In
+particular the verifier does not initiate OIDC, generate and consume
+server-side state and nonce, validate UserInfo, or prevent callback replay.
+The pinned JWKS retriever rejects redirects and bounds response size and total
+request time; tests use a local mock HTTPS endpoint. Actual Entra JWKS responses,
+key rotation and interoperability have not been verified. This is not a
+complete login implementation and must not be enabled in production.
+
 The material release blockers remain: immutable identity binding and role
 synchronization are not implemented; active-session and other privileged access
 paths have not been proven to enforce revocation; and the independent emergency

@@ -18,9 +18,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ExecutionException;
-import java.util.concurrent.Flow;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
@@ -156,7 +154,7 @@ public final class GraphMembershipSource implements AdministrativeAccessGate.Mem
     private String send(HttpRequest request) throws IOException, InterruptedException {
         HttpResponse<byte[]> response;
         CompletableFuture<HttpResponse<byte[]>> pending =
-                client.sendAsync(request, info -> new LimitedSubscriber());
+                client.sendAsync(request, info -> new BoundedBodySubscriber(MAX_RESPONSE_BYTES));
         try {
             response = pending.get(timeout.toNanos(), TimeUnit.NANOSECONDS);
         } catch (TimeoutException e) {
@@ -296,43 +294,4 @@ public final class GraphMembershipSource implements AdministrativeAccessGate.Mem
         return id.getMostSignificantBits() == 0 && id.getLeastSignificantBits() == 0;
     }
 
-    private static final class LimitedSubscriber implements HttpResponse.BodySubscriber<byte[]> {
-        private final HttpResponse.BodySubscriber<byte[]> delegate = HttpResponse.BodySubscribers.ofByteArray();
-        private Flow.Subscription subscription;
-        private int size;
-
-        @Override
-        public CompletionStage<byte[]> getBody() {
-            return delegate.getBody();
-        }
-
-        @Override
-        public void onSubscribe(Flow.Subscription value) {
-            subscription = value;
-            delegate.onSubscribe(value);
-        }
-
-        @Override
-        public void onNext(List<ByteBuffer> buffers) {
-            for (ByteBuffer buffer : buffers) {
-                if (buffer.remaining() > MAX_RESPONSE_BYTES - size) {
-                    subscription.cancel();
-                    delegate.onError(new IOException("Graph response too large"));
-                    return;
-                }
-                size += buffer.remaining();
-            }
-            delegate.onNext(buffers);
-        }
-
-        @Override
-        public void onError(Throwable error) {
-            delegate.onError(error);
-        }
-
-        @Override
-        public void onComplete() {
-            delegate.onComplete();
-        }
-    }
 }

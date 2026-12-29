@@ -49,6 +49,8 @@ public final class IdentityBindingRepositoryTest {
                     """);
 
             var binding = repository.findByVerifiedClaims(connection, TENANT, OBJECT).orElseThrow();
+            var verified = EntraIdTokenVerifierTest.verifiedIdentity(TENANT, OBJECT);
+            equal(repository.findByVerifiedIdentity(connection, verified).orElseThrow(), binding);
             equal(binding.identity(), new AdministrativeAccessGate.Identity(TENANT, OBJECT, 10));
             equal(binding.clientId(), 40);
             equal(repository.isCurrentBinding(connection, binding.identity(), 40), true);
@@ -149,6 +151,7 @@ public final class IdentityBindingRepositoryTest {
 
             sql.executeUpdate("UPDATE adempiere.x_entra_identity_binding SET is_active = false");
             equal(repository.findByVerifiedClaims(connection, TENANT, OBJECT).isEmpty(), true);
+            equal(repository.findByVerifiedIdentity(connection, verified).isEmpty(), true);
             equal(gate.authorize(binding.identity(), 20, 0),
                     AdministrativeAccessGate.Decision.BINDING_INVALID);
             sql.executeUpdate("UPDATE adempiere.x_entra_identity_binding SET is_active = true");

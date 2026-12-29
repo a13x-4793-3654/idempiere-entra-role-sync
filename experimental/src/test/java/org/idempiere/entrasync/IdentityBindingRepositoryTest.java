@@ -23,20 +23,29 @@ public final class IdentityBindingRepositoryTest {
             sql.executeUpdate("""
                     INSERT INTO adempiere.ad_client
                       (ad_client_id, ad_org_id, createdby, updatedby, value, name)
-                    VALUES (40, 0, 0, 0, 'test-a', 'test-a'),
+                    VALUES (0, 0, 0, 0, 'system', 'system'),
+                           (40, 0, 0, 0, 'test-a', 'test-a'),
                            (41, 0, 0, 0, 'test-b', 'test-b')
                     """);
             sql.executeUpdate("""
                     INSERT INTO adempiere.ad_user
                       (ad_user_id, ad_client_id, ad_org_id, createdby, updatedby, name)
                     VALUES (10, 40, 0, 0, 0, 'test-a'),
-                           (11, 41, 0, 0, 0, 'test-b')
+                           (11, 41, 0, 0, 0, 'test-a')
                     """);
             sql.executeUpdate("""
                     INSERT INTO adempiere.x_entra_identity_binding
                         (tenant_id, object_id, ad_user_id, managed_client_id)
                     VALUES ('00000000-0000-0000-0000-000000000001',
                             '00000000-0000-0000-0000-000000000002', 10, 40)
+                    """);
+            sql.executeUpdate("""
+                    INSERT INTO adempiere.ad_role (ad_role_id, ad_client_id, isaccessallorgs)
+                    VALUES (20, 0, 'Y'), (30, 40, 'Y')
+                    """);
+            sql.executeUpdate("""
+                    INSERT INTO adempiere.ad_user_roles (ad_user_id, ad_role_id, ad_client_id)
+                    VALUES (10, 20, 0), (11, 30, 40)
                     """);
 
             var binding = repository.findByVerifiedClaims(connection, TENANT, OBJECT).orElseThrow();
@@ -48,11 +57,56 @@ public final class IdentityBindingRepositoryTest {
                     new AdministrativeAccessGate.Identity(TENANT, OBJECT, 11), 40), false);
             var group = UUID.fromString("00000000-0000-0000-0000-000000000005");
             var clientGroup = UUID.fromString("00000000-0000-0000-0000-000000000006");
+            var roles = new BoundRoleRepository();
+            equal(roles.isAssigned(connection, binding.identity(), 40, 20, 0), true);
+            equal(roles.isAssigned(connection, binding.identity(), 40, 30, 40), false);
+            equal(roles.isAssigned(connection,
+                    new AdministrativeAccessGate.Identity(TENANT, OBJECT, 11), 40, 30, 40), false);
+            equal(roles.isAssigned(connection, binding.identity(), 41, 20, 0), false);
+            equal(roles.isAssigned(connection, binding.identity(), 40, 20, 40), false);
             var gate = new AdministrativeAccessGate(binding.identity(), group, clientGroup,
                     20, 30, 40, (identity, groups) -> Set.of(group),
                     (identity, client) -> repository.isCurrentBinding(connection, identity, client),
+                    (identity, managed, role, client) ->
+                            roles.isAssigned(connection, identity, managed, role, client),
                     () -> 0);
             equal(gate.authorize(binding.identity(), 20, 0), AdministrativeAccessGate.Decision.ALLOW);
+            equal(gate.authorize(binding.identity(), 30, 40),
+                    AdministrativeAccessGate.Decision.ROLE_NOT_ASSIGNED);
+            sql.executeUpdate("UPDATE adempiere.ad_user_roles SET isactive='N' WHERE ad_user_id=10");
+            equal(gate.authorize(binding.identity(), 20, 0),
+                    AdministrativeAccessGate.Decision.ROLE_NOT_ASSIGNED);
+            sql.executeUpdate("UPDATE adempiere.ad_user_roles SET isactive='Y' WHERE ad_user_id=10");
+            sql.executeUpdate("UPDATE adempiere.ad_role SET isaccessallorgs='N' WHERE ad_role_id=20");
+            equal(roles.isAssigned(connection, binding.identity(), 40, 20, 0), false);
+            sql.executeUpdate("INSERT INTO adempiere.ad_role_orgaccess VALUES (20, 'Y')");
+            equal(roles.isAssigned(connection, binding.identity(), 40, 20, 0), true);
+            sql.executeUpdate("UPDATE adempiere.ad_role SET roletype='W' WHERE ad_role_id=20");
+            equal(roles.isAssigned(connection, binding.identity(), 40, 20, 0), false);
+            sql.executeUpdate("UPDATE adempiere.ad_role SET roletype=NULL WHERE ad_role_id=20");
+            sql.executeUpdate("UPDATE adempiere.ad_user SET islocked='Y' WHERE ad_user_id=10");
+            equal(roles.isAssigned(connection, binding.identity(), 40, 20, 0), false);
+            sql.executeUpdate("UPDATE adempiere.ad_user SET islocked='N' WHERE ad_user_id=10");
+            sql.executeUpdate("UPDATE adempiere.ad_role SET ismasterrole='Y' WHERE ad_role_id=20");
+            equal(roles.isAssigned(connection, binding.identity(), 40, 20, 0), false);
+            sql.executeUpdate("UPDATE adempiere.ad_role SET ismasterrole='N' WHERE ad_role_id=20");
+            sql.executeUpdate("UPDATE adempiere.ad_role SET isactive='N' WHERE ad_role_id=20");
+            equal(roles.isAssigned(connection, binding.identity(), 40, 20, 0), false);
+            sql.executeUpdate("UPDATE adempiere.ad_role SET isactive='Y' WHERE ad_role_id=20");
+            sql.executeUpdate("UPDATE adempiere.ad_client SET authenticationtype='APO' WHERE ad_client_id=0");
+            equal(roles.isAssigned(connection, binding.identity(), 40, 20, 0), false);
+            sql.executeUpdate("UPDATE adempiere.ad_client SET authenticationtype='SSO' WHERE ad_client_id=0");
+            sql.executeUpdate("UPDATE adempiere.ad_user SET authenticationtype='APO' WHERE ad_user_id=10");
+            equal(roles.isAssigned(connection, binding.identity(), 40, 20, 0), false);
+            sql.executeUpdate("UPDATE adempiere.ad_user SET authenticationtype=NULL WHERE ad_user_id=10");
+            sql.executeUpdate("UPDATE adempiere.ad_user SET password=NULL WHERE ad_user_id=10");
+            equal(roles.isAssigned(connection, binding.identity(), 40, 20, 0), false);
+            sql.executeUpdate("UPDATE adempiere.ad_user SET password='fixture-only' WHERE ad_user_id=10");
+            sql.executeUpdate("UPDATE adempiere.ad_role_orgaccess SET isactive='N' WHERE ad_role_id=20");
+            sql.executeUpdate("UPDATE adempiere.ad_role SET isuseuserorgaccess='Y' WHERE ad_role_id=20");
+            equal(roles.isAssigned(connection, binding.identity(), 40, 20, 0), false);
+            sql.executeUpdate("INSERT INTO adempiere.ad_user_orgaccess VALUES (10, 'Y')");
+            equal(roles.isAssigned(connection, binding.identity(), 40, 20, 0), true);
             equal(repository.findByVerifiedClaims(connection, OTHER_TENANT, OBJECT).isEmpty(), true);
             equal(repository.findByVerifiedClaims(connection, TENANT, OTHER_OBJECT).isEmpty(), true);
 

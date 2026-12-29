@@ -151,11 +151,12 @@ unexpected group IDs, and results taking five minutes or longer do not grant
 access. Cached results may continue to grant access until the next check; this
 interval is not a guarantee of how quickly Entra reports a removal.
 Each authorization also requires a caller-supplied authoritative binding check
-before and after the membership check. An inactive, changed or unavailable
-binding denies access and clears the membership cache. These checks are not
+and role-assignment check before and after the membership check. An inactive,
+changed or unavailable binding or assignment denies access and clears the
+membership cache. These checks are not
 atomic with the operation or with a concurrent binding change. The binding
-source must read a fresh committed view, not a long-lived transaction snapshot,
-and must impose appropriate connection and query timeouts.
+and assignment sources must read a fresh committed view, not a long-lived
+transaction snapshot, and must impose appropriate connection and query timeouts.
 
 This code is **not integrated into iDempiere** and does not update roles, run a
 background job, authenticate a user, or interrupt an existing session. Its caller
@@ -219,6 +220,20 @@ uses name or email again when loading roles. Passing a bound user's display
 name to the existing interface therefore does not pin the login and role
 selection to the bound `AD_User_ID`. Both paths must be adapted and tested
 before an immutable identity binding can be relied on.
+The target
+[`RolePanel.setUserID`](https://github.com/idempiere/idempiere/blob/52f318f308e011b936ac0b12352fc989d8bc03a4/org.adempiere.ui.zk/WEB-INF/src/org/adempiere/webui/panel/RolePanel.java#L848-L859)
+also resets the user context by name during role selection.
+
+`BoundRoleRepository` is an experimental Web UI role-assignment lookup scoped
+to the binding's tenant/object/user IDs and the exact role and Client. It
+checks active records, authentication types, role type and organization access
+against the relevant target-version login conditions. It is not connected to
+the login screen, does not create or remove assignments, and does not replace
+the separate Entra membership check. Tests used synthetic rows in a disposable
+database with six unmodified table definitions extracted from the target image's
+seed; primary keys were added to the user and Client tables for the binding's
+foreign keys. This does not establish compatibility with the complete target
+database or any actual authorization path.
 
 ### Experimental Graph membership client
 

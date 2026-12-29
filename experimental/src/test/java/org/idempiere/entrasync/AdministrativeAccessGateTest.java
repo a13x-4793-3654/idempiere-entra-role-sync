@@ -31,9 +31,54 @@ public final class AdministrativeAccessGateTest {
         groupsAndClientsAreIndependent();
         rechecksActiveAccessAndFailsClosed();
         rejectsChangedOrUnavailableBinding();
+        rejectsChangedOrUnavailableRole();
         rejectsInvalidOrSlowResults();
         concurrentChecksShareOneResult();
         System.out.println("AdministrativeAccessGate: all tests passed");
+    }
+
+    private static void rejectsChangedOrUnavailableRole() {
+        AtomicInteger membershipChecks = new AtomicInteger();
+        AtomicReference<Boolean> assigned = new AtomicReference<>(true);
+        var gate = new AdministrativeAccessGate(IDENTITY, SYSTEM_GROUP, CLIENT_GROUP,
+                SYSTEM_ROLE, CLIENT_ROLE, CLIENT, (identity, groups) -> {
+                    membershipChecks.incrementAndGet();
+                    return Set.of(SYSTEM_GROUP);
+                }, (identity, client) -> true, (identity, managed, role, client) -> {
+                    if (assigned.get() == null) {
+                        throw new IllegalStateException("simulated role lookup outage");
+                    }
+                    return assigned.get();
+                }, () -> 0);
+        equal(gate.authorize(IDENTITY, SYSTEM_ROLE, 0), Decision.ALLOW);
+        assigned.set(false);
+        equal(gate.authorize(IDENTITY, SYSTEM_ROLE, 0), Decision.ROLE_NOT_ASSIGNED);
+        assigned.set(true);
+        equal(gate.authorize(IDENTITY, SYSTEM_ROLE, 0), Decision.ALLOW);
+        equal(membershipChecks.get(), 2);
+        assigned.set(null);
+        equal(gate.authorize(IDENTITY, SYSTEM_ROLE, 0), Decision.ROLE_ASSIGNMENT_UNAVAILABLE);
+        assigned.set(true);
+        equal(gate.authorize(IDENTITY, SYSTEM_ROLE, 0), Decision.ALLOW);
+        equal(membershipChecks.get(), 3);
+
+        AtomicInteger reads = new AtomicInteger();
+        var revokedDuringCheck = new AdministrativeAccessGate(IDENTITY, SYSTEM_GROUP, CLIENT_GROUP,
+                SYSTEM_ROLE, CLIENT_ROLE, CLIENT, (identity, groups) -> Set.of(SYSTEM_GROUP),
+                (identity, client) -> true,
+                (identity, managed, role, client) -> reads.incrementAndGet() == 1, () -> 0);
+        equal(revokedDuringCheck.authorize(IDENTITY, SYSTEM_ROLE, 0), Decision.ROLE_NOT_ASSIGNED);
+
+        var interrupted = new AdministrativeAccessGate(IDENTITY, SYSTEM_GROUP, CLIENT_GROUP,
+                SYSTEM_ROLE, CLIENT_ROLE, CLIENT, (identity, groups) -> Set.of(SYSTEM_GROUP),
+                (identity, client) -> true,
+                (identity, managed, role, client) -> { throw new InterruptedException(); }, () -> 0);
+        try {
+            equal(interrupted.authorize(IDENTITY, SYSTEM_ROLE, 0), Decision.ROLE_ASSIGNMENT_UNAVAILABLE);
+            equal(Thread.currentThread().isInterrupted(), true);
+        } finally {
+            Thread.interrupted();
+        }
     }
 
     private static void rejectsChangedOrUnavailableBinding() {
@@ -48,7 +93,7 @@ public final class AdministrativeAccessGateTest {
                         throw new IllegalStateException("simulated binding outage");
                     }
                     return active.get();
-                }, () -> 0);
+                }, (identity, managed, role, client) -> true, () -> 0);
         equal(gate.authorize(IDENTITY, SYSTEM_ROLE, 0), Decision.ALLOW);
         active.set(false);
         equal(gate.authorize(IDENTITY, SYSTEM_ROLE, 0), Decision.BINDING_INVALID);
@@ -64,7 +109,8 @@ public final class AdministrativeAccessGateTest {
         AtomicInteger reads = new AtomicInteger();
         var revokedDuringCheck = new AdministrativeAccessGate(IDENTITY, SYSTEM_GROUP, CLIENT_GROUP,
                 SYSTEM_ROLE, CLIENT_ROLE, CLIENT, (identity, groups) -> Set.of(SYSTEM_GROUP),
-                (identity, client) -> reads.incrementAndGet() == 1, () -> 0);
+                (identity, client) -> reads.incrementAndGet() == 1,
+                (identity, managed, role, client) -> true, () -> 0);
         equal(revokedDuringCheck.authorize(IDENTITY, SYSTEM_ROLE, 0), Decision.BINDING_INVALID);
 
         AtomicLong clock = new AtomicLong();
@@ -76,12 +122,13 @@ public final class AdministrativeAccessGateTest {
                         clock.set(FIVE_MINUTES);
                     }
                     return true;
-                }, clock::get);
+                }, (identity, managed, role, client) -> true, clock::get);
         equal(slowBinding.authorize(IDENTITY, SYSTEM_ROLE, 0), Decision.MEMBERSHIP_UNAVAILABLE);
 
         var interrupted = new AdministrativeAccessGate(IDENTITY, SYSTEM_GROUP, CLIENT_GROUP,
                 SYSTEM_ROLE, CLIENT_ROLE, CLIENT, (identity, groups) -> Set.of(SYSTEM_GROUP),
-                (identity, client) -> { throw new InterruptedException(); }, () -> 0);
+                (identity, client) -> { throw new InterruptedException(); },
+                (identity, managed, role, client) -> true, () -> 0);
         try {
             equal(interrupted.authorize(IDENTITY, SYSTEM_ROLE, 0), Decision.BINDING_UNAVAILABLE);
             equal(Thread.currentThread().isInterrupted(), true);
@@ -238,7 +285,8 @@ public final class AdministrativeAccessGateTest {
             AdministrativeAccessGate.MembershipSource source,
             java.util.function.LongSupplier clock) {
         return new AdministrativeAccessGate(IDENTITY, systemGroup, clientGroup, systemRole,
-                clientRole, clientId, source, (identity, client) -> true, clock);
+                clientRole, clientId, source, (identity, client) -> true,
+                (identity, managed, role, client) -> true, clock);
     }
 
     private static void equal(Object actual, Object expected) {

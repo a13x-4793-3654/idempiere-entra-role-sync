@@ -42,6 +42,16 @@ public final class AdministrativeAccessGate {
         boolean isCurrent(Identity identity, int clientId) throws Exception;
     }
 
+    /**
+     * Reads the current role assignment from a fresh committed view, with
+     * bounded timeouts. Failed or incomplete lookups must throw.
+     */
+    @FunctionalInterface
+    public interface RoleAssignmentSource {
+        boolean isAssigned(Identity identity, int managedClientId, int roleId, int roleClientId)
+                throws Exception;
+    }
+
     public enum Decision {
         ALLOW,
         NOT_A_MEMBER,
@@ -49,6 +59,8 @@ public final class AdministrativeAccessGate {
         UNMANAGED_ROLE,
         BINDING_INVALID,
         BINDING_UNAVAILABLE,
+        ROLE_NOT_ASSIGNED,
+        ROLE_ASSIGNMENT_UNAVAILABLE,
         MEMBERSHIP_UNAVAILABLE
     }
 
@@ -60,6 +72,7 @@ public final class AdministrativeAccessGate {
     private final int clientId;
     private final MembershipSource source;
     private final BindingSource bindingSource;
+    private final RoleAssignmentSource roleAssignments;
     private final LongSupplier monotonicNanos;
     private final Set<UUID> groups;
     private Set<UUID> cachedMembership;
@@ -67,12 +80,14 @@ public final class AdministrativeAccessGate {
 
     public AdministrativeAccessGate(Identity identity, UUID systemGroup, UUID clientGroup,
             int systemRole, int clientRole, int clientId, MembershipSource source,
-            BindingSource bindingSource, LongSupplier monotonicNanos) {
+            BindingSource bindingSource, RoleAssignmentSource roleAssignments,
+            LongSupplier monotonicNanos) {
         this.identity = Objects.requireNonNull(identity, "identity");
         this.systemGroup = requireId(systemGroup, "systemGroup");
         this.clientGroup = requireId(clientGroup, "clientGroup");
         this.source = Objects.requireNonNull(source, "source");
         this.bindingSource = Objects.requireNonNull(bindingSource, "bindingSource");
+        this.roleAssignments = Objects.requireNonNull(roleAssignments, "roleAssignments");
         this.monotonicNanos = Objects.requireNonNull(monotonicNanos, "monotonicNanos");
         if (systemGroup.equals(clientGroup) || systemRole < 0 || clientRole <= 0
                 || systemRole == clientRole || clientId <= 0) {
@@ -105,6 +120,10 @@ public final class AdministrativeAccessGate {
         if (bindingDecision != null) {
             return bindingDecision;
         }
+        Decision roleDecision = checkRoleAssignment(requestedRole, requestedClient);
+        if (roleDecision != null) {
+            return roleDecision;
+        }
         long now = monotonicNanos.getAsLong();
         if (cachedMembership == null || !fresh(now, checkedAt)) {
             cachedMembership = null;
@@ -134,11 +153,32 @@ public final class AdministrativeAccessGate {
         if (bindingDecision != null) {
             return bindingDecision;
         }
+        roleDecision = checkRoleAssignment(requestedRole, requestedClient);
+        if (roleDecision != null) {
+            return roleDecision;
+        }
         if (!fresh(monotonicNanos.getAsLong(), checkedAt)) {
             cachedMembership = null;
             return Decision.MEMBERSHIP_UNAVAILABLE;
         }
         return cachedMembership.contains(requiredGroup) ? Decision.ALLOW : Decision.NOT_A_MEMBER;
+    }
+
+    private Decision checkRoleAssignment(int roleId, int roleClientId) {
+        try {
+            if (roleAssignments.isAssigned(identity, clientId, roleId, roleClientId)) {
+                return null;
+            }
+            cachedMembership = null;
+            return Decision.ROLE_NOT_ASSIGNED;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            cachedMembership = null;
+            return Decision.ROLE_ASSIGNMENT_UNAVAILABLE;
+        } catch (Exception e) {
+            cachedMembership = null;
+            return Decision.ROLE_ASSIGNMENT_UNAVAILABLE;
+        }
     }
 
     private Decision checkBinding() {

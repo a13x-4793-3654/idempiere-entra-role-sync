@@ -1,6 +1,6 @@
 # iDempiere Entra role synchronization
 
-## Status: experimental policy only — integration not implemented
+## Status: experimental components only — integration not implemented
 
 **Do not deploy this repository to control access.** It contains no synchronization,
 authorization enforcement, or session revocation implementation. SSO alone does not
@@ -174,6 +174,27 @@ if ($LASTEXITCODE -eq 0) { java -cp $out org.idempiere.entrasync.AdministrativeA
 
 The test uses only simulated identities, membership and time; it does not contact
 Entra or iDempiere.
+
+### Experimental identity binding
+
+`experimental/sql/identity-binding.sql` and `IdentityBindingRepository` model
+an explicit one-to-one binding from Entra tenant/object IDs to an iDempiere
+user and managed Client. The schema rejects duplicate bindings, missing users or
+Clients, nil IDs, reassignment, and deletion; a binding may instead be
+deactivated. The lookup excludes inactive bindings, users and Clients.
+
+The schema and lookup were tested against PostgreSQL using simulated
+`AD_User` and `AD_Client` tables, and separately using the two table definitions
+extracted from the target image's sample database dump with added primary keys.
+The tests used synthetic rows and the JDBC driver bundled with that image. A full
+sample-database restore failed on an operator definition, so these tests did not
+exercise the complete schema, triggers or application. The files are not an
+iDempiere migration or plugin. The caller must supply
+claims validated by a trusted authentication flow. No authorization path
+currently uses this lookup; changes to a binding also do not invalidate the
+experimental gate's cache or an existing session. Database permissions,
+auditing, controlled reprovisioning and lifecycle handling remain undecided.
+Do not apply the SQL to production.
 
 ## Decisions and blockers
 

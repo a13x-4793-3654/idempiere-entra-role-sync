@@ -336,9 +336,20 @@ after a failed JDBC rollback, `Trx.close()` calls `setAutoCommit(true)`. In a
 disposable test using the target `Trx` and PostgreSQL JDBC driver, an injected
 rollback exception followed by this cleanup committed an uncommitted insert.
 This was a simulated failure, not an observed production incident. Aborting a
-direct JDBC connection prevented the commit in a second test, but connection
-pool behavior and failure of abort itself remain unverified. The experimental
-synchronizer therefore must not be used as evidence of atomic failure handling.
+direct JDBC connection prevented the commit, but skipping caller cleanup did
+not: the target transaction monitor also closed and committed the connection.
+In additional tests, simulated abort failure or a no-op left the connection
+unresolved after `Trx.close()` reported success; a simulated pool reset then
+committed the pending insert. These tests do not exercise an actual connection
+pool. An injected after-commit callback failure also left the database change
+committed despite a subsequent successful rollback.
+
+The disposable seven-case lab can be rerun on Windows using
+`.\experimental\idempiere\run-transaction-failure-lab.ps1` with the pinned
+images already present in Docker. It creates a private network and temporary
+database, and removes only its own resources. Actual pool behavior remains
+unverified. The experimental synchronizer must not be used as evidence of
+atomic failure handling.
 
 The experiment serializes checks for a binding with a database lock, including
 the bounded membership request, so delayed checks cannot overwrite a newer

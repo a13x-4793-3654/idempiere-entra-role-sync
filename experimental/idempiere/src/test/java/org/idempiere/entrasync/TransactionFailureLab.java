@@ -1,0 +1,277 @@
+package org.idempiere.entrasync;
+
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
+import java.lang.reflect.Proxy;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.SQLException;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicReference;
+
+import org.compiere.util.Trx;
+import org.compiere.util.TrxEventListener;
+
+/**
+ * Destructive, disposable-DB characterization of the target Trx, not a production
+ * mitigation or a test of a deployed pool. Run with run-transaction-failure-lab.ps1.
+ * The proxy's pool-reset behavior is deliberately a counterexample, not a claim
+ * about any particular pool implementation.
+ */
+public final class TransactionFailureLab {
+    private static final String URL = "jdbc:postgresql://db:5432/guard_lab"
+            + "?connectTimeout=5&socketTimeout=10";
+    private static int sequence;
+
+    public static void main(String[] args) throws Exception {
+        try (Connection setup = open(); var statement = setup.createStatement()) {
+            statement.execute("CREATE TABLE transaction_failure_lab (id int PRIMARY KEY)");
+        }
+        successfulRollback();
+        rollbackFailureClosesWithCommit();
+        guardedAbort(AbortMode.REAL);
+        guardedAbort(AbortMode.THROW);
+        guardedAbort(AbortMode.NOOP);
+        timeoutMonitorClosesWithCommit();
+        afterCommitFailureCannotBeRolledBack();
+        System.out.println("TRANSACTION_FAILURE_LAB_PASS cases=7; no production safety claim");
+    }
+
+    private static Connection open() throws SQLException {
+        return DriverManager.getConnection(URL, "guard_lab", "");
+    }
+
+    @SuppressWarnings("removal")
+    private static Trx transaction(Connection connection) {
+        Trx trx = Trx.get("copilot-entra-guard-agent-" + new UUID(0, ++sequence), true, connection);
+        trx.start();
+        return trx;
+    }
+
+    private static void insert(Connection connection, int id) throws SQLException {
+        try (var statement = connection.prepareStatement("INSERT INTO transaction_failure_lab VALUES (?)")) {
+            statement.setInt(1, id);
+            statement.executeUpdate();
+        }
+    }
+
+    private static void rows(int id, int expected) throws SQLException {
+        try (Connection observer = open();
+                var statement = observer.prepareStatement(
+                        "SELECT count(*) FROM transaction_failure_lab WHERE id=?")) {
+            statement.setInt(1, id);
+            try (var result = statement.executeQuery()) {
+                require(result.next() && result.getInt(1) == expected, "Unexpected committed row count");
+            }
+        }
+    }
+
+    private static void successfulRollback() throws Exception {
+        try (Connection raw = open()) {
+            Trx trx = transaction(raw);
+            try {
+                insert(raw, 1);
+                require(trx.rollback(true), "Control rollback failed");
+            } finally {
+                trx.close();
+            }
+            rows(1, 0);
+        }
+        System.out.println("PASS successful_rollback_not_committed");
+    }
+
+    private static void failedRollback(Trx trx) throws SQLException {
+        try {
+            trx.rollback(true);
+            throw new AssertionError("Rollback failure was not injected");
+        } catch (SQLException expected) {
+            require("injected rollback failure".equals(expected.getMessage()), "Unexpected rollback failure");
+        }
+    }
+
+    private static void rollbackFailureClosesWithCommit() throws Exception {
+        try (Connection raw = open()) {
+            Faults faults = new Faults(raw, false, AbortMode.REAL);
+            Trx trx = transaction(faults.connection());
+            try {
+                insert(raw, 2);
+                failedRollback(trx);
+            } finally {
+                trx.close();
+            }
+            rows(2, 1);
+        }
+        System.out.println("PASS rollback_failure_close_committed (hazard reproduced)");
+    }
+
+    private static void guardedAbort(AbortMode mode) throws Exception {
+        int id = 3 + mode.ordinal();
+        try (Connection raw = open()) {
+            int backend;
+            try (var statement = raw.createStatement();
+                    var result = statement.executeQuery("SELECT pg_backend_pid()")) {
+                require(result.next(), "Backend PID missing");
+                backend = result.getInt(1);
+            }
+            Faults faults = new Faults(raw, true, mode);
+            Trx trx = transaction(faults.connection());
+            try {
+                insert(raw, id);
+                failedRollback(trx);
+            } finally {
+                require(trx.close(), "Target close did not report success");
+            }
+            require(faults.abortAttempted && faults.blockedAutoCommit,
+                    "Guard did not intercept cleanup");
+            require(Trx.get(trx.getTrxName(), false) == null, "Target retained the closed Trx");
+            rows(id, 0);
+            if (mode == AbortMode.REAL) {
+                require(raw.isClosed(), "Direct JDBC abort did not close the connection");
+            } else {
+                require(!raw.isClosed(), "Injected abort failure unexpectedly closed the connection");
+                try (Connection observer = open();
+                        var statement = observer.prepareStatement(
+                                "SELECT state FROM pg_stat_activity WHERE pid=?")) {
+                    statement.setInt(1, backend);
+                    try (var result = statement.executeQuery()) {
+                        require(result.next() && "idle in transaction".equals(result.getString(1)),
+                                "Failed abort did not leave an unresolved backend");
+                    }
+                }
+                // Model an underlying pool retaining/resetting the physical connection.
+                // This bypasses the outer proxy; no deployed pool is exercised here.
+                raw.setAutoCommit(true);
+                rows(id, 1);
+            }
+        }
+        System.out.println("PASS guarded_abort_" + mode
+                + (mode == AbortMode.REAL ? "_not_committed"
+                        : "_unresolved_then_modeled_pool_reset_committed (not a deployed-pool test)"));
+    }
+
+    private static void timeoutMonitorClosesWithCommit() throws Exception {
+        try (Connection raw = open()) {
+            Faults faults = new Faults(raw, false, AbortMode.REAL);
+            Trx trx = transaction(faults.connection());
+            try {
+                insert(raw, 6);
+                failedRollback(trx);
+                // Deliberately skip caller cleanup: the real target monitor still closes it.
+                trx.setTimeout(-1);
+                AtomicReference<Throwable> failure = new AtomicReference<>();
+                Thread monitor = new Thread(() -> {
+                    try {
+                        new Trx.TrxMonitor().run();
+                    } catch (Throwable problem) {
+                        failure.set(problem);
+                    }
+                }, "copilot-entra-guard-agent-monitor");
+                monitor.setDaemon(true);
+                monitor.start();
+                monitor.join(15000);
+                require(!monitor.isAlive() && failure.get() == null, "Target monitor failed or hung");
+                require(faults.rollbacks >= 2 && raw.isClosed(), "Monitor did not roll back and close");
+                rows(6, 1);
+            } finally {
+                trx.close();
+            }
+        }
+        System.out.println("PASS target_timeout_monitor_committed_despite_skipped_caller_close (hazard reproduced)");
+    }
+
+    private static void afterCommitFailureCannotBeRolledBack() throws Exception {
+        try (Connection raw = open()) {
+            Trx trx = transaction(raw);
+            trx.addTrxEventListener(new TrxEventListener() {
+                @Override
+                public void afterCommit(Trx ignored, boolean success) {
+                    require(success, "Expected successful database commit");
+                    throw new IllegalStateException("injected after-commit failure");
+                }
+
+                @Override
+                public void afterRollback(Trx ignored, boolean success) {
+                }
+
+                @Override
+                public void afterClose(Trx ignored) {
+                }
+            });
+            try {
+                insert(raw, 7);
+                try {
+                    trx.commit(true);
+                    throw new AssertionError("After-commit callback did not fail");
+                } catch (IllegalStateException expected) {
+                    require("injected after-commit failure".equals(expected.getMessage()),
+                            "Unexpected callback exception");
+                    require(trx.rollback(true), "Cleanup rollback failed");
+                }
+            } finally {
+                trx.close();
+            }
+            rows(7, 1);
+        }
+        System.out.println("PASS callback_exception_and_successful_cleanup_rollback_still_committed (hazard reproduced)");
+    }
+
+    private static void require(boolean condition, String message) {
+        if (!condition) {
+            throw new AssertionError(message);
+        }
+    }
+
+    private enum AbortMode { REAL, THROW, NOOP }
+
+    private static final class Faults {
+        private final Connection raw;
+        private final boolean guard;
+        private final AbortMode abort;
+        private boolean poisoned;
+        private boolean abortAttempted;
+        private boolean blockedAutoCommit;
+        private int rollbacks;
+
+        Faults(Connection raw, boolean guard, AbortMode abort) {
+            this.raw = raw;
+            this.guard = guard;
+            this.abort = abort;
+        }
+
+        Connection connection() {
+            return (Connection) Proxy.newProxyInstance(TransactionFailureLab.class.getClassLoader(),
+                    new Class<?>[] { Connection.class }, this::invoke);
+        }
+
+        private Object invoke(Object proxy, Method method, Object[] arguments) throws Throwable {
+            if (method.getName().equals("rollback")) {
+                poisoned = true;
+                rollbacks++;
+                throw new SQLException("injected rollback failure");
+            }
+            if (guard && poisoned) {
+                if (method.getName().equals("commit")) {
+                    throw new SQLException("guard refused commit");
+                }
+                if (method.getName().equals("setAutoCommit") && Boolean.TRUE.equals(arguments[0])) {
+                    blockedAutoCommit = true;
+                    throw new SQLException("guard refused autocommit reset");
+                }
+                if (method.getName().equals("close")) {
+                    abortAttempted = true;
+                    switch (abort) {
+                        case REAL -> raw.abort(Runnable::run);
+                        case THROW -> throw new SQLException("injected pooled abort failure");
+                        case NOOP -> { }
+                    }
+                    return null;
+                }
+            }
+            try {
+                return method.invoke(raw, arguments);
+            } catch (InvocationTargetException problem) {
+                throw problem.getCause();
+            }
+        }
+    }
+}

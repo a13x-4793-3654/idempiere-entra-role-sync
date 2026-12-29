@@ -6,6 +6,7 @@ import java.lang.reflect.Proxy;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
+import java.sql.Timestamp;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -36,6 +37,7 @@ public final class TransactionFailureLab {
         }
         successfulRollback();
         rollbackFailureClosesWithCommit();
+        terminateBeforeCleanup();
         guardedAbort(AbortMode.REAL);
         guardedAbort(AbortMode.THROW);
         guardedAbort(AbortMode.NOOP);
@@ -47,7 +49,7 @@ public final class TransactionFailureLab {
         physicalPoolFailure(AbortMode.NOOP);
         timeoutMonitorClosesWithCommit();
         afterCommitFailureCannotBeRolledBack();
-        System.out.println("TRANSACTION_FAILURE_LAB_PASS cases=13; no production safety claim");
+        System.out.println("TRANSACTION_FAILURE_LAB_PASS cases=14; no production safety claim");
     }
 
     private static Connection open() throws SQLException {
@@ -135,6 +137,68 @@ public final class TransactionFailureLab {
             rows(2, 1);
         }
         System.out.println("PASS rollback_failure_close_committed (hazard reproduced)");
+    }
+
+    private static void terminateBeforeCleanup() throws Exception {
+        int id = 21;
+        try (Connection raw = open(); Connection controller = open()) {
+            String tag = "trx-fence-lab-" + UUID.randomUUID();
+            raw.setClientInfo("ApplicationName", tag);
+            int backend = backendPid(raw);
+            Timestamp start;
+            try (var statement = controller.prepareStatement("""
+                    SELECT backend_start FROM pg_stat_activity
+                     WHERE pid=? AND application_name=? AND datname=current_database()
+                       AND usename=current_user
+                    """)) {
+                statement.setInt(1, backend);
+                statement.setString(2, tag);
+                try (var result = statement.executeQuery()) {
+                    require(result.next(), "Fixture backend not found");
+                    start = result.getTimestamp(1);
+                    require(!result.next(), "Ambiguous fixture backend");
+                }
+            }
+            Faults faults = new Faults(raw, false, AbortMode.REAL);
+            Trx trx = transaction(faults.connection());
+            try {
+                insert(raw, id);
+                failedRollback(trx);
+                try (var statement = controller.prepareStatement("""
+                        SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+                         WHERE pid=? AND backend_start=? AND application_name=?
+                           AND datname=current_database() AND usename=current_user
+                           AND pid <> pg_backend_pid()
+                        """)) {
+                    statement.setQueryTimeout(5);
+                    statement.setInt(1, backend);
+                    statement.setTimestamp(2, start);
+                    statement.setString(3, tag);
+                    try (var result = statement.executeQuery()) {
+                        require(result.next() && result.getBoolean(1) && !result.next(),
+                                "Fixture termination not confirmed");
+                    }
+                }
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+                try (var statement = controller.prepareStatement(
+                        "SELECT 1 FROM pg_stat_activity WHERE pid=? AND backend_start=?")) {
+                    statement.setInt(1, backend);
+                    statement.setTimestamp(2, start);
+                    while (true) {
+                        try (var result = statement.executeQuery()) {
+                            if (!result.next()) break;
+                        }
+                        require(System.nanoTime() - deadline < 0, "Fixture backend did not stop");
+                        Thread.sleep(25);
+                    }
+                }
+            } finally {
+                trx.close();
+            }
+            require(Trx.get(trx.getTrxName(), false) == null, "Target retained the closed Trx");
+            rows(id, 0);
+        }
+        System.out.println("PASS terminated_backend_before_target_close_not_committed (isolated fixture only)");
     }
 
     private static void guardedAbort(AbortMode mode) throws Exception {

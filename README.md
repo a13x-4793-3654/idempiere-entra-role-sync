@@ -456,7 +456,14 @@ remained. This is a controlled direct-JDBC test, not a fencing mechanism for
 iDempiere, a race against commit, or evidence that all application connections
 can be identified and stopped. It must not be used as a production procedure.
 
-The disposable thirteen-case lab can be rerun on Windows using
+The target `Trx` lab also injected rollback failure, terminated the tagged
+backend, waited for its disappearance, and then called `Trx.close()`. The
+fixture insert did not commit, while cleanup logged a closed-connection error.
+This only covers termination completed before cleanup on a direct connection;
+it does not prove a safe response to concurrent cleanup, pooling, or a commit
+already in progress.
+
+The disposable fourteen-case lab can be rerun on Windows using
 `.\experimental\idempiere\run-transaction-failure-lab.ps1` with the pinned
 images already present in Docker. It creates a private network and temporary
 database, and removes only its own resources. The deployed pool's behavior

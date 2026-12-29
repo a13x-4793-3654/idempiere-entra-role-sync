@@ -48,16 +48,18 @@ try {
 set -eu
 mkdir -p /tmp/lab/classes
 (cd /tmp/lab && jar xf /opt/idempiere/plugins/org.idempiere.ui.sso.oidc_13.0.0.202603090043.jar lib)
-CP='/tmp/lab/classes:/tmp/lab/lib/*:plugins/com.google.gson_2.9.0.jar:plugins/org.postgresql.jdbc_42.7.8.jar'
+CP='/tmp/lab/classes:/tmp/lab/lib/*:plugins/com.google.gson_2.9.0.jar:plugins/org.postgresql.jdbc_42.7.8.jar:plugins/com.zaxxer.HikariCP_7.0.2.jar:plugins/slf4j.api_2.0.17.jar:plugins/slf4j.jdk14_2.0.12.jar'
 javac -Xlint:all -Werror -cp "$CP" -d /tmp/lab/classes /tmp/main/*.java /tmp/test/*.java
 java -cp "$CP" org.idempiere.entrasync.AdministrativeAccessGateTest
 java -cp "$CP" org.idempiere.entrasync.AdministrativeSessionMonitorTest
 export LAB_DB_USER=guard_lab LAB_DB_PASSWORD=fixture-only
 export LAB_JDBC_URL='jdbc:postgresql://db:5432/identitylab?connectTimeout=5&socketTimeout=10'
+java -cp "$CP" org.idempiere.entrasync.IdlePostgresConnectionTest
 java -cp "$CP" org.idempiere.entrasync.IdentityBindingRepositoryTest
 keytool -genkeypair -alias fixture -keyalg RSA -keysize 2048 -validity 1 -storetype PKCS12 -keystore /tmp/lab/key.p12 -storepass fixture-only -keypass fixture-only -dname CN=localhost -ext SAN=ip:127.0.0.1 >/dev/null 2>&1
 export LAB_KEYSTORE=/tmp/lab/key.p12 LAB_KEYSTORE_PASSWORD=fixture-only
 export LAB_JDBC_URL='jdbc:postgresql://db:5432/callbacklab?connectTimeout=5&socketTimeout=10'
+java -cp "$CP" org.idempiere.entrasync.OidcTransactionRepositoryTest
 java -cp "$CP" org.idempiere.entrasync.EntraAuthorizationCodeClientTest
 (cd /tmp/lab && jar xf /opt/idempiere/data/seed/Adempiere_pg.jar)
 printf 'CREATE SCHEMA adempiere;\n' > /tmp/lab/seed.sql

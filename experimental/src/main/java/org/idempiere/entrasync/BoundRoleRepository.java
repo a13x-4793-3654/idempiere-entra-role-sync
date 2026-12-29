@@ -46,9 +46,7 @@ public final class BoundRoleRepository {
         if (managedClientId <= 0 || roleId < 0 || roleClientId < 0) {
             throw new IllegalArgumentException("Invalid role or client");
         }
-        if (!connection.getAutoCommit()) {
-            throw new SQLException("Authorization lookup requires auto-commit");
-        }
+        IdlePostgresConnection.require(connection, "Authorization lookup");
         try (PreparedStatement statement = connection.prepareStatement(ASSIGNED)) {
             statement.setQueryTimeout(5);
             statement.setObject(1, identity.tenantId());

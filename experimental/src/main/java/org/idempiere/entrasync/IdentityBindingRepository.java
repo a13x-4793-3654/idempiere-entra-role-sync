@@ -69,7 +69,7 @@ public final class IdentityBindingRepository {
     /** The caller must provide an exclusive connection with no explicit transaction. */
     public Optional<Binding> findByVerifiedIdentity(Connection connection,
             EntraIdTokenVerifier.VerifiedIdentity verified) throws SQLException {
-        requireAutoCommit(connection);
+        IdlePostgresConnection.require(connection, "Authorization lookup");
         Objects.requireNonNull(verified, "verified");
         if (!verified.expiresAt().isAfter(Instant.now())) {
             throw new SecurityException("Verified identity has expired");
@@ -84,7 +84,7 @@ public final class IdentityBindingRepository {
     /** The caller must provide an exclusive connection with no explicit transaction. */
     public boolean isCurrentBinding(Connection connection, AdministrativeAccessGate.Identity identity,
             int clientId) throws SQLException {
-        requireAutoCommit(connection);
+        IdlePostgresConnection.require(connection, "Authorization lookup");
         Objects.requireNonNull(identity, "identity");
         if (clientId <= 0) {
             throw new IllegalArgumentException("clientId must be positive");
@@ -92,13 +92,6 @@ public final class IdentityBindingRepository {
         return findByVerifiedClaims(connection, identity.tenantId(), identity.objectId())
                 .filter(binding -> binding.identity().equals(identity) && binding.clientId() == clientId)
                 .isPresent();
-    }
-
-    private static void requireAutoCommit(Connection connection) throws SQLException {
-        Objects.requireNonNull(connection, "connection");
-        if (!connection.getAutoCommit()) {
-            throw new SQLException("Authorization lookup requires auto-commit");
-        }
     }
 
     private static boolean isNil(UUID id) {

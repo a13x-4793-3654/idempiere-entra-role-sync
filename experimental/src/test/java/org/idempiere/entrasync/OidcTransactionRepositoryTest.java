@@ -130,6 +130,20 @@ public final class OidcTransactionRepositoryTest {
                 connection.setAutoCommit(true);
             }
 
+            var explicit = repository.begin(connection, SESSION, TENANT, CLIENT, REDIRECT);
+            try (var statement = connection.createStatement()) {
+                statement.execute("BEGIN");
+                try {
+                    if (!connection.getAutoCommit()) throw new AssertionError("Unexpected JDBC auto-commit state");
+                    expectIdleConnection(() -> repository.begin(connection, "another-session", TENANT, CLIENT, REDIRECT));
+                    expectIdleConnection(() -> repository.consume(connection, SESSION, explicit.state()));
+                    expectIdleConnection(() -> repository.deleteExpired(connection, 1));
+                } finally {
+                    statement.execute("ROLLBACK");
+                }
+            }
+            repository.consume(connection, SESSION, explicit.state());
+
             var concurrent = repository.begin(connection, SESSION, TENANT, CLIENT, REDIRECT);
             var executor = Executors.newFixedThreadPool(2);
             var start = new CountDownLatch(1);
@@ -208,6 +222,18 @@ public final class OidcTransactionRepositoryTest {
             throw new IllegalStateException(name + " is required for the isolated test");
         }
         return value;
+    }
+
+    private static void expectIdleConnection(Checked operation) throws Exception {
+        try {
+            operation.run();
+        } catch (SQLException expected) {
+            if (!"OIDC transaction requires an idle PostgreSQL connection".equals(expected.getMessage())) {
+                throw expected;
+            }
+            return;
+        }
+        throw new AssertionError("Expected an explicit PostgreSQL transaction to be rejected");
     }
 
     @FunctionalInterface

@@ -276,11 +276,14 @@ membership cache. These checks are not
 atomic with the operation or with a concurrent binding change. The binding
 and assignment sources must read a fresh committed view, not a long-lived
 transaction snapshot, and must impose appropriate connection and query timeouts.
-The experimental verified-identity, current-binding, and role-assignment
-lookups reject connections whose JDBC auto-commit is disabled. Callers must also
-use an exclusive connection with no explicitly started transaction; an
-auto-commit flag alone cannot establish that an arbitrary driver or wrapper
-provides a fresh committed view. Deployed pool behavior remains unverified.
+The experimental verified-identity, current-binding, role-assignment and OIDC
+transaction operations require JDBC auto-commit and an idle PostgreSQL driver
+connection, including for SQL `BEGIN` with auto-commit enabled. They reject
+drivers or wrappers that cannot expose PostgreSQL's `BaseConnection`. This
+driver-specific check does not prove freshness for arbitrary wrappers or shared
+connections: callers must provide a trustworthy exclusive connection. An
+isolated test covers the target image's Hikari wrapper, but OSGi and the
+deployed pool's behavior remain unverified.
 The low-level `findByVerifiedClaims` lookup does not enforce freshness and is
 not an authorization or login API.
 Run `.\experimental\run-fresh-binding-lab.ps1` with the pinned Docker images

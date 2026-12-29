@@ -118,6 +118,23 @@ public final class IdentityBindingRepositoryTest {
                 changes.executeUpdate("UPDATE adempiere.x_entra_identity_binding SET is_active=false");
                 equal(repository.isCurrentBinding(connection, binding.identity(), 40), false);
                 changes.executeUpdate("UPDATE adempiere.x_entra_identity_binding SET is_active=true");
+                sql.execute("BEGIN ISOLATION LEVEL REPEATABLE READ");
+                try {
+                    if (!connection.getAutoCommit()) throw new AssertionError("Unexpected JDBC auto-commit state");
+                    try (var result = sql.executeQuery("SELECT count(*) FROM adempiere.ad_user_roles")) {
+                        if (!result.next()) throw new AssertionError("Snapshot was not established");
+                    }
+                    changes.executeUpdate("UPDATE adempiere.ad_user_roles SET isactive='N' WHERE ad_user_id=10");
+                    expectIdleConnection(() -> repository.isCurrentBinding(connection, binding.identity(), 40));
+                    expectIdleConnection(() -> repository.findByVerifiedIdentity(connection, verified));
+                    expectIdleConnection(() -> roles.isAssigned(connection, binding.identity(), 40, 20, 0));
+                    equal(gate.authorize(binding.identity(), 20, 0),
+                            AdministrativeAccessGate.Decision.BINDING_UNAVAILABLE);
+                } finally {
+                    sql.execute("ROLLBACK");
+                }
+                equal(roles.isAssigned(connection, binding.identity(), 40, 20, 0), false);
+                changes.executeUpdate("UPDATE adempiere.ad_user_roles SET isactive='Y' WHERE ad_user_id=10");
             }
             sql.executeUpdate("UPDATE adempiere.ad_user_roles SET isactive='N' WHERE ad_user_id=10");
             equal(gate.authorize(binding.identity(), 20, 0),
@@ -299,6 +316,18 @@ public final class IdentityBindingRepositoryTest {
             return;
         }
         throw new AssertionError("Expected a transactional authorization lookup to fail");
+    }
+
+    private static void expectIdleConnection(SqlOperation operation) throws SQLException {
+        try {
+            operation.run();
+        } catch (SQLException expected) {
+            if (!"Authorization lookup requires an idle PostgreSQL connection".equals(expected.getMessage())) {
+                throw expected;
+            }
+            return;
+        }
+        throw new AssertionError("Expected an explicit PostgreSQL transaction to be rejected");
     }
 
     @FunctionalInterface

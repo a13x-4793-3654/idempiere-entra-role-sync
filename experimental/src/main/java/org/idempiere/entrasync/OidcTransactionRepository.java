@@ -93,7 +93,7 @@ public final class OidcTransactionRepository {
 
     public Challenge begin(Connection connection, String sessionId, UUID tenantId,
             UUID clientId, URI redirectUri) throws SQLException {
-        requireAutoCommit(connection);
+        IdlePostgresConnection.require(connection, "OIDC transaction");
         byte[] sessionHash = hashSession(sessionId);
         requireId(tenantId);
         requireId(clientId);
@@ -123,7 +123,7 @@ public final class OidcTransactionRepository {
 
     public ConsumedTransaction consume(Connection connection, String sessionId, String returnedState)
             throws SQLException {
-        requireAutoCommit(connection);
+        IdlePostgresConnection.require(connection, "OIDC transaction");
         byte[] sessionHash = hashSession(sessionId);
         if (returnedState == null || !returnedState.matches("[A-Za-z0-9_-]{43}")) {
             throw new SecurityException("Invalid OIDC transaction");
@@ -155,7 +155,7 @@ public final class OidcTransactionRepository {
     }
 
     public int deleteExpired(Connection connection, int maxRows) throws SQLException {
-        requireAutoCommit(connection);
+        IdlePostgresConnection.require(connection, "OIDC transaction");
         if (maxRows <= 0 || maxRows > 1000) {
             throw new IllegalArgumentException("Invalid cleanup batch size");
         }
@@ -170,13 +170,6 @@ public final class OidcTransactionRepository {
         return "https".equalsIgnoreCase(redirect.getScheme()) && redirect.getHost() != null
                 && redirect.getUserInfo() == null && redirect.getFragment() == null
                 && redirect.toASCIIString().length() <= 2048;
-    }
-
-    private static void requireAutoCommit(Connection connection) throws SQLException {
-        Objects.requireNonNull(connection, "connection");
-        if (!connection.getAutoCommit()) {
-            throw new SQLException("OIDC transactions require auto-commit");
-        }
     }
 
     private static byte[] hashSession(String sessionId) {

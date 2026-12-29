@@ -106,6 +106,7 @@ public final class OidcTransactionRepository {
         String codeVerifier = randomValue();
         String codeChallenge = Base64.getUrlEncoder().withoutPadding().encodeToString(hash(codeVerifier));
         try (var statement = connection.prepareStatement(BEGIN)) {
+            statement.setQueryTimeout(5);
             statement.setBytes(1, sessionHash);
             statement.setBytes(2, hash(state));
             statement.setString(3, nonce);
@@ -128,6 +129,7 @@ public final class OidcTransactionRepository {
             throw new SecurityException("Invalid OIDC transaction");
         }
         try (var statement = connection.prepareStatement(CONSUME)) {
+            statement.setQueryTimeout(5);
             statement.setBytes(1, sessionHash);
             statement.setBytes(2, hash(returnedState));
             try (var result = statement.executeQuery()) {
@@ -158,6 +160,7 @@ public final class OidcTransactionRepository {
             throw new IllegalArgumentException("Invalid cleanup batch size");
         }
         try (var statement = connection.prepareStatement(DELETE_EXPIRED)) {
+            statement.setQueryTimeout(5);
             statement.setInt(1, maxRows);
             return statement.executeUpdate();
         }

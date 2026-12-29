@@ -199,7 +199,11 @@ an S256 PKCE verifier, stores only hashes of the state and browser session ID,
 and atomically consumes the matching PostgreSQL row before verification. The
 nonce and PKCE verifier are stored in the database and must be protected. A replacement login attempt
 invalidates the prior unconsumed attempt. Tests covered expiration, replay and
-two concurrent callbacks on separate database connections. This is not wired
+two concurrent callbacks on separate database connections. The SQL statements
+set a five-second JDBC query timeout, but this does not bound connection
+acquisition or all network failures. If a database operation times out or the
+connection fails, its outcome can be uncertain; do not assume the callback
+state was preserved or retry it as though nothing happened. This is not wired
 to the servlet: a future caller must obtain the session ID from a trusted
 cookie-only server session, reject duplicate callback parameters, prevent
 session fixation, and protect database permissions, timeouts and transaction

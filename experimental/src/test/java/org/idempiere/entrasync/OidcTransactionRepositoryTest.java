@@ -145,6 +145,21 @@ public final class OidcTransactionRepositoryTest {
             } finally {
                 executor.shutdownNow();
             }
+
+            var pending = repository.begin(connection, SESSION, TENANT, CLIENT, REDIRECT);
+            try (var blocker = DriverManager.getConnection(url, user, password);
+                    var lock = blocker.createStatement()) {
+                blocker.setAutoCommit(false);
+                try {
+                    lock.execute("LOCK TABLE adempiere.x_entra_oidc_transaction IN ACCESS EXCLUSIVE MODE");
+                    expectQueryTimeout(() -> repository.begin(connection, "blocked", TENANT, CLIENT, REDIRECT));
+                    expectQueryTimeout(() -> repository.consume(connection, SESSION, pending.state()));
+                    expectQueryTimeout(() -> repository.deleteExpired(connection, 1));
+                } finally {
+                    blocker.rollback();
+                }
+            }
+            repository.consume(connection, SESSION, pending.state());
         }
         System.out.println("OidcTransactionRepository: all tests passed");
     }
@@ -171,6 +186,20 @@ public final class OidcTransactionRepositoryTest {
             return;
         }
         throw new AssertionError("Expected rejection");
+    }
+
+    private static void expectQueryTimeout(Checked action) throws Exception {
+        long start = System.nanoTime();
+        try {
+            action.run();
+        } catch (SQLException expected) {
+            if (!"57014".equals(expected.getSQLState())
+                    || System.nanoTime() - start > TimeUnit.SECONDS.toNanos(15)) {
+                throw new AssertionError("Blocked database query did not time out as expected", expected);
+            }
+            return;
+        }
+        throw new AssertionError("Expected a blocked database query to time out");
     }
 
     private static String required(String name) {

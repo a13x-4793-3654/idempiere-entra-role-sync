@@ -66,6 +66,15 @@ the fixture. Run `.\experimental\login-characterization\run.ps1` with the
 pinned PostgreSQL image already present in Docker. This models selected SQL
 predicates; it does not execute iDempiere login or prove an exploitable login.
 
+`.\experimental\login-characterization\run-target.ps1` additionally executes
+the target build's `Login.getRoles` directly against a disposable PostgreSQL
+fixture. In name-login mode it returns both users' active roles; disabling the
+other user or that user's home Client removes the other role. The test substitutes
+connection-provider setup and SQL conversion and does not run OSGi, SSO,
+`getClients`, role selection UI, or a full login. It does not prove a practical
+login exploit or safe identity binding. Both pinned images must already be
+available locally; the lab publishes no ports and removes its own resources.
+
 ## Required design and release gates
 
 1. Establish an authenticated, verified Entra-to-iDempiere mapping: validate the

@@ -59,6 +59,7 @@ export LAB_DB_USER=guard_lab LAB_DB_PASSWORD=fixture-only
 export LAB_JDBC_URL='jdbc:postgresql://db:5432/identitylab?connectTimeout=5&socketTimeout=10'
 java -cp "$CP" org.idempiere.entrasync.IdlePostgresConnectionTest
 java -cp "$CP" org.idempiere.entrasync.IdentityBindingRepositoryTest
+java -cp "$CP" org.idempiere.entrasync.BackendTerminationLab
 keytool -genkeypair -alias fixture -keyalg RSA -keysize 2048 -validity 1 -storetype PKCS12 -keystore /tmp/lab/key.p12 -storepass fixture-only -keypass fixture-only -dname CN=localhost -ext SAN=ip:127.0.0.1 >/dev/null 2>&1
 export LAB_KEYSTORE=/tmp/lab/key.p12 LAB_KEYSTORE_PASSWORD=fixture-only
 export LAB_JDBC_URL='jdbc:postgresql://db:5432/callbacklab?connectTimeout=5&socketTimeout=10'

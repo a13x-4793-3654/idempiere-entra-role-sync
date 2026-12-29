@@ -449,6 +449,13 @@ eviction alone does not establish physical termination. An injected after-commit
 callback failure also left the database change committed despite a subsequent
 successful rollback.
 
+The fresh-binding lab also terminates a tagged JDBC backend in its disposable
+PostgreSQL database, then waits for that exact backend to disappear. An
+uncommitted insert was absent afterward; an insert committed before termination
+remained. This is a controlled direct-JDBC test, not a fencing mechanism for
+iDempiere, a race against commit, or evidence that all application connections
+can be identified and stopped. It must not be used as a production procedure.
+
 The disposable thirteen-case lab can be rerun on Windows using
 `.\experimental\idempiere\run-transaction-failure-lab.ps1` with the pinned
 images already present in Docker. It creates a private network and temporary

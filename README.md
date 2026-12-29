@@ -100,6 +100,12 @@ stop an in-flight request, or control APIs and jobs. Name-based role lookup and
 the role-selection UI still run before the validator, so this is not an
 implementation of ID-bound role selection.
 
+The experimental `findManagedRoles` query lists only the configured system and
+Client role assignments for the bound `AD_User_ID`; it does not check group
+membership and is not an authorization decision. An isolated test using the
+target seed schema confirms that another user with the same name does not
+contribute roles. No iDempiere login or role-selection UI calls this query yet.
+
 ## Required design and release gates
 
 1. Establish an authenticated, verified Entra-to-iDempiere mapping: validate the

@@ -58,6 +58,14 @@ the deployed release and patches must be verified separately.
   has request exclusions and an administrative login path. Its presence does not
   prove complete privileged-operation coverage.
 
+An isolated PostgreSQL characterization of the target revision's relevant
+`Login.getRoles` predicates shows that two active users with different home
+Clients but the same name or email can contribute roles to the same selected
+Client. Selecting by a bound user ID instead yields only that user's role in
+the fixture. Run `.\experimental\login-characterization\run.ps1` with the
+pinned PostgreSQL image already present in Docker. This models selected SQL
+predicates; it does not execute iDempiere login or prove an exploitable login.
+
 ## Required design and release gates
 
 1. Establish an authenticated, verified Entra-to-iDempiere mapping: validate the
@@ -109,7 +117,7 @@ See also [dynamic group processing](https://learn.microsoft.com/en-us/entra/iden
 The selected two-stage policy is not implemented by this repository and is
 not an instruction to stop a production service.
 
-| Condition | Proposed response | Possible impact |
+| Condition | Selected response (not implemented) | Possible impact |
 |---|---|---|
 | A managed user's membership is removed, a check fails, or the last successful check is at least five minutes old | Deny new managed-role access across all nodes and enabled access paths; prevent new jobs running as that identity. Preserve unrelated access and an independent emergency path only if their separation has been demonstrated. | The affected administrator loses access. Directory propagation can delay detection, and stopping in-flight work is not yet demonstrated. |
 | A rollback fails, commit outcome or physical connection termination is uncertain, or comprehensive managed-access enforcement cannot be established | Stop the affected privileged workflow and do not retry. If narrower isolation cannot be proven, fence all iDempiere application nodes, API entry points and related scheduled or external jobs according to an approved runbook. Do not stop a shared database or unrelated services without separate authorization. | All users and Clients of the fenced iDempiere service may be affected. An emergency login inside the stopped application may also be unavailable. |

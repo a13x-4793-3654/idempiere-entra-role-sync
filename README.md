@@ -152,8 +152,8 @@ access. Cached results may continue to grant access until the next check; this
 interval is not a guarantee of how quickly Entra reports a removal.
 
 This code is **not integrated into iDempiere** and does not update roles, run a
-background job, authenticate a user, call Microsoft Graph, or interrupt an
-existing session. Its caller would have to provide a verified, unique
+background job, authenticate a user, or interrupt an existing session. Its caller
+would have to provide a verified, unique
 tenant/object/user binding, an authenticated and complete membership source with
 bounded network timeouts, and enforce every privileged operation. A missing or
 failed check must not fall through to a different authorization path. The code
@@ -195,6 +195,25 @@ currently uses this lookup; changes to a binding also do not invalidate the
 experimental gate's cache or an existing session. Database permissions,
 auditing, controlled reprovisioning and lifecycle handling remain undecided.
 Do not apply the SQL to production.
+
+### Experimental Graph membership client
+
+`GraphMembershipSource` can issue Graph group-property and `checkMemberGroups`
+requests using a bearer token supplied by a caller. It only targets the global
+Graph endpoint, rejects redirects, bounds response size and request duration, and
+requires two distinct, non-dynamic security groups. Nested membership is
+transitive. It rejects hidden-membership and unsupported group types; a missing
+or malformed response and HTTP failures do not grant access. A membership omitted
+from the response is denied, but Graph can omit groups the application cannot
+evaluate, so omission alone is not proof of non-membership.
+
+The client uses Gson from the target image. A mock HTTPS service exercised the
+client and simulated an outage at the five-minute recheck; no actual Entra
+tenant was contacted. The client does **not** obtain credentials, validate
+login claims or check whether an Entra user account is enabled. Its caller must
+provide a bounded, tenant-specific authenticated token provider and establish
+the necessary least-privilege Graph permissions. Neither the client nor the
+policy is connected to iDempiere. Do not use it to control production access.
 
 ## Decisions and blockers
 

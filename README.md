@@ -104,10 +104,10 @@ Microsoft recommends immutable tenant/object identifiers for authorization:
 [claims validation](https://learn.microsoft.com/en-us/entra/identity-platform/claims-validation).
 See also [dynamic group processing](https://learn.microsoft.com/en-us/entra/identity/users/manage-dynamic-group).
 
-## Proposed failure-isolation decision
+## Selected failure-isolation policy
 
-The following is a release decision for the system owner, not functionality
-provided by this repository or an instruction to stop a production service.
+The selected two-stage policy is not implemented by this repository and is
+not an instruction to stop a production service.
 
 | Condition | Proposed response | Possible impact |
 |---|---|---|
@@ -222,6 +222,10 @@ every five minutes when its `authorize` method is called. Membership errors,
 unexpected group IDs, and results taking five minutes or longer do not grant
 access. Cached results may continue to grant access until the next check; this
 interval is not a guarantee of how quickly Entra reports a removal.
+The caller can explicitly force a membership recheck using `refresh` after
+the identity, binding and requested role pass validation. A failed membership
+recheck clears the cached result. This method does not schedule checks or
+stop operations itself.
 Each authorization also requires a caller-supplied authoritative binding check
 and role-assignment check before and after the membership check. An inactive,
 changed or unavailable binding or assignment denies access and clears the

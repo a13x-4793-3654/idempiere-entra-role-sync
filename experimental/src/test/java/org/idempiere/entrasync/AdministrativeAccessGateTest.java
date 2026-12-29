@@ -30,6 +30,7 @@ public final class AdministrativeAccessGateTest {
         rejectsAmbiguousConfiguration();
         groupsAndClientsAreIndependent();
         rechecksActiveAccessAndFailsClosed();
+        forcedRefreshDiscardsCachedMembership();
         rejectsChangedOrUnavailableBinding();
         rejectsChangedOrUnavailableRole();
         rejectsInvalidOrSlowResults();
@@ -216,6 +217,34 @@ public final class AdministrativeAccessGateTest {
         clock.set(0);
         membership.set(Set.of());
         equal(gate.authorize(IDENTITY, SYSTEM_ROLE, 0), Decision.NOT_A_MEMBER);
+    }
+
+    private static void forcedRefreshDiscardsCachedMembership() {
+        AtomicLong clock = new AtomicLong();
+        AtomicInteger checks = new AtomicInteger();
+        AtomicReference<Set<UUID>> membership =
+                new AtomicReference<>(Set.of(SYSTEM_GROUP, CLIENT_GROUP));
+        var gate = gate(SYSTEM_GROUP, CLIENT_GROUP, SYSTEM_ROLE, CLIENT_ROLE, CLIENT,
+                (identity, groups) -> {
+                    checks.incrementAndGet();
+                    Set<UUID> current = membership.get();
+                    if (current == null) {
+                        throw new IllegalStateException("simulated outage");
+                    }
+                    return current;
+                }, clock::get);
+        equal(gate.authorize(IDENTITY, SYSTEM_ROLE, 0), Decision.ALLOW);
+        membership.set(Set.of(CLIENT_GROUP));
+        clock.set(FIVE_MINUTES - 1);
+        equal(gate.refresh(IDENTITY, SYSTEM_ROLE, 0), Decision.NOT_A_MEMBER);
+        equal(gate.authorize(IDENTITY, CLIENT_ROLE, CLIENT), Decision.ALLOW);
+        equal(checks.get(), 2);
+        membership.set(null);
+        equal(gate.refresh(IDENTITY, CLIENT_ROLE, CLIENT), Decision.MEMBERSHIP_UNAVAILABLE);
+        equal(gate.authorize(IDENTITY, CLIENT_ROLE, CLIENT), Decision.MEMBERSHIP_UNAVAILABLE);
+        membership.set(Set.of(CLIENT_GROUP));
+        equal(gate.authorize(IDENTITY, CLIENT_ROLE, CLIENT), Decision.ALLOW);
+        equal(checks.get(), 5);
     }
 
     private static void rejectsInvalidOrSlowResults() {

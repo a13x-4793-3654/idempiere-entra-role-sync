@@ -104,6 +104,20 @@ public final class AdministrativeAccessGate {
      * UNMANAGED_ROLE is not permission to access an unmanaged role.
      */
     public synchronized Decision authorize(Identity presented, int requestedRole, int requestedClient) {
+        return authorize(presented, requestedRole, requestedClient, false);
+    }
+
+    /**
+     * Rechecks membership even when the cache is fresh, after validating the
+     * identity, binding and requested role. The caller must schedule and
+     * enforce the result.
+     */
+    public synchronized Decision refresh(Identity presented, int requestedRole, int requestedClient) {
+        return authorize(presented, requestedRole, requestedClient, true);
+    }
+
+    private Decision authorize(Identity presented, int requestedRole, int requestedClient,
+            boolean forceRefresh) {
         if (!identity.equals(presented)) {
             return Decision.INVALID_IDENTITY;
         }
@@ -125,7 +139,7 @@ public final class AdministrativeAccessGate {
             return roleDecision;
         }
         long now = monotonicNanos.getAsLong();
-        if (cachedMembership == null || !fresh(now, checkedAt)) {
+        if (forceRefresh || cachedMembership == null || !fresh(now, checkedAt)) {
             cachedMembership = null;
             Set<UUID> result;
             try {

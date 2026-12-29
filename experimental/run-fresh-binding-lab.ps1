@@ -48,8 +48,11 @@ try {
 set -eu
 mkdir -p /tmp/lab/classes
 (cd /tmp/lab && jar xf /opt/idempiere/plugins/org.idempiere.ui.sso.oidc_13.0.0.202603090043.jar lib)
-CP='/tmp/lab/classes:/tmp/lab/lib/*:plugins/com.google.gson_2.9.0.jar:plugins/org.postgresql.jdbc_42.7.8.jar:plugins/com.zaxxer.HikariCP_7.0.2.jar:plugins/slf4j.api_2.0.17.jar:plugins/slf4j.jdk14_2.0.12.jar'
-javac -Xlint:all -Werror -cp "$CP" -d /tmp/lab/classes /tmp/main/*.java /tmp/test/*.java
+CP='/tmp/lab/classes:/tmp/lab/lib/*:plugins/org.adempiere.ui.zk_13.0.0.202603090043'
+for jar in plugins/*.jar; do
+    case "$jar" in plugins/org.eclipse.jetty.http.spi_*) ;; *) CP="$CP:$jar" ;; esac
+done
+javac -Xlint:all,-path -Werror -cp "$CP" -d /tmp/lab/classes /tmp/main/*.java /tmp/integration/*.java /tmp/test/*.java
 java -cp "$CP" org.idempiere.entrasync.AdministrativeAccessGateTest
 java -cp "$CP" org.idempiere.entrasync.AdministrativeSessionMonitorTest
 export LAB_DB_USER=guard_lab LAB_DB_PASSWORD=fixture-only
@@ -76,6 +79,7 @@ java -cp "$CP" org.idempiere.entrasync.BoundRoleSeedSchemaTest
     $runnerCreated = $true
     Invoke-Docker cp (Join-Path $PSScriptRoot 'src\main\java\org\idempiere\entrasync') "${runner}:/tmp/main"
     Invoke-Docker cp (Join-Path $PSScriptRoot 'src\test\java\org\idempiere\entrasync') "${runner}:/tmp/test"
+    Invoke-Docker cp (Join-Path $PSScriptRoot 'idempiere\src\main\java\org\idempiere\entrasync') "${runner}:/tmp/integration"
     Invoke-Docker cp (Join-Path $PSScriptRoot 'sql\identity-binding.sql') "${runner}:/tmp/identity-binding.sql"
     Invoke-Docker start $runner
     $finished = $false

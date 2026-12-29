@@ -73,9 +73,32 @@ the target build's `Login.getRoles` directly against a disposable PostgreSQL
 fixture. In name-login mode it returns both users' active roles; disabling the
 other user or that user's home Client removes the other role. The test substitutes
 connection-provider setup and SQL conversion and does not run OSGi, SSO,
-`getClients`, role selection UI, or a full login. It does not prove a practical
-login exploit or safe identity binding. Both pinned images must already be
-available locally; the lab publishes no ports and removes its own resources.
+`getClients`, role selection UI, or a full login. The same lab also inserts an
+experimental login validator into a synthetic validation engine and invokes
+the target `Login.validateLogin`. It rejects a different user, unavailable
+principal, wrong Client, missing assignment and removed group; an intentionally
+failing sentinel prevents the test from completing an actual login. A Web UI
+filter prototype rejects mocked requests and requests dispatched through the
+target image's Jetty from a synthetic managed session after a simulated
+membership refresh reports removal. In that Jetty fixture, an already-running
+synthetic request continued after removal even though the next request was
+rejected. The fixture is not the iDempiere Web UI and did not execute a database
+transaction. These tests do not prove a practical login exploit, safe identity
+binding, or enforcement in a running Web UI. Both pinned images must already
+be available locally; the lab publishes no ports and removes its own resources.
+
+`VerifiedWebIdentity`, `BoundLoginValidator`, and `ManagedWebSessionFilter`
+are experimental components, not installed or registered in iDempiere.
+The callback fixture tests a verified mock identity stored in a server-side
+session and used by the login validator. The actual SSO provider, trusted
+session lookup, validator and filter registration, monitor creation at role
+selection, session rotation, and a complete browser login are not connected or
+tested. The login validator only accepts the managed roles supplied by its gate
+and is unsuitable as a global validator for ordinary access. The filter only
+checks requests it receives; it cannot establish complete Web UI coverage,
+stop an in-flight request, or control APIs and jobs. Name-based role lookup and
+the role-selection UI still run before the validator, so this is not an
+implementation of ID-bound role selection.
 
 ## Required design and release gates
 
@@ -203,7 +226,8 @@ validator alone did not reject a future `nbf` in this test, so the wrapper
 checks it explicitly.
 
 The experimental binding repository can look up an unexpired result from this
-verifier. Neither is connected to an iDempiere provider or servlet callback. In
+verifier. The mock callback-to-session bridge is not connected to an iDempiere
+provider or servlet callback. In
 particular the verifier does not initiate OIDC or validate UserInfo.
 The pinned JWKS retriever rejects redirects and bounds response size and total
 request time; tests use a local mock HTTPS endpoint. Actual Entra JWKS responses,

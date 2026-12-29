@@ -58,6 +58,7 @@ public final class AdministrativeSessionMonitor implements AutoCloseable {
             if (!usable()) {
                 return false;
             }
+
             observed = generation;
         }
         AdministrativeAccessGate.Decision decision;
@@ -78,6 +79,11 @@ public final class AdministrativeSessionMonitor implements AutoCloseable {
             }
             return observed == generation && usable();
         }
+    }
+
+    public boolean matches(AdministrativeAccessGate.Identity authenticatedIdentity, int requestedRole,
+            int requestedClient) {
+        return identity.equals(authenticatedIdentity) && role == requestedRole && client == requestedClient;
     }
 
     private void refresh() {

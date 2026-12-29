@@ -1,17 +1,58 @@
 import java.sql.Connection;
 import java.sql.DriverManager;
+import java.net.CookieManager;
+import java.net.InetSocketAddress;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.EnumSet;
+import java.util.HashMap;
 import java.util.Properties;
 import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.Delayed;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 
+import javax.servlet.FilterChain;
+import javax.servlet.DispatcherType;
+import javax.servlet.http.HttpServletRequest;
+import javax.servlet.http.HttpServletResponse;
+import javax.servlet.http.HttpSession;
+import javax.servlet.http.HttpServlet;
+
 import com.zaxxer.hikari.HikariDataSource;
+import org.adempiere.util.ServerContext;
+import org.adempiere.webui.session.SessionContextListener;
 import org.compiere.db.CConnection;
 import org.compiere.db.DB_PostgreSQL;
+import org.compiere.model.ModelValidationEngine;
+import org.compiere.model.ModelValidator;
 import org.compiere.util.DB;
+import org.compiere.util.Env;
 import org.compiere.util.Ini;
 import org.compiere.util.KeyNamePair;
 import org.compiere.util.Login;
+import org.idempiere.entrasync.AdministrativeAccessGate;
+import org.idempiere.entrasync.AdministrativeSessionMonitor;
+import org.idempiere.entrasync.BoundLoginValidator;
+import org.idempiere.entrasync.EntraLoginCoordinator;
+import org.idempiere.entrasync.ManagedWebSessionFilter;
+import org.idempiere.entrasync.VerifiedWebIdentity;
+import org.eclipse.jetty.ee8.servlet.FilterHolder;
+import org.eclipse.jetty.ee8.servlet.ServletContextHandler;
+import org.eclipse.jetty.ee8.servlet.ServletHolder;
+import org.eclipse.jetty.server.Server;
+import org.eclipse.jetty.server.ServerConnector;
 import org.postgresql.ds.PGSimpleDataSource;
 
 /**
@@ -86,7 +127,281 @@ public final class LoginRoleSelectionLab {
             execute("UPDATE adempiere.ad_user SET isactive='Y' WHERE ad_user_id=11");
             execute("UPDATE adempiere.ad_client SET isactive='N' WHERE ad_client_id=41");
             assertRoles(login, Set.of(20));
+            checkBoundLoginHook();
             System.out.println("TARGET_LOGIN_ROLE_SELECTION_PASS");
+        }
+    }
+
+    private static void checkBoundLoginHook() throws Exception {
+        UUID tenant = UUID.fromString("00000000-0000-0000-0000-000000000001");
+        UUID object = UUID.fromString("00000000-0000-0000-0000-000000000003");
+        UUID systemGroup = UUID.fromString("00000000-0000-0000-0000-000000000004");
+        UUID clientGroup = UUID.fromString("00000000-0000-0000-0000-000000000005");
+        var identity = new AdministrativeAccessGate.Identity(tenant, object, 10);
+        var constructor = EntraLoginCoordinator.Principal.class.getDeclaredConstructor(
+                AdministrativeAccessGate.Identity.class, int.class, Instant.class);
+        constructor.setAccessible(true);
+        var principal = new AtomicReference<>(constructor.newInstance(identity, 40, Instant.now().plusSeconds(600)));
+        var membership = new AtomicReference<>(Set.of(clientGroup));
+        var assignment = new AtomicReference<>(true);
+        var gate = new AdministrativeAccessGate(identity, systemGroup, clientGroup, 30, 20, 40,
+                (person, groups) -> membership.get(), (person, client) -> true,
+                (person, managed, role, client) -> assignment.get(), System::nanoTime);
+        var sessionAttributes = new HashMap<String, Object>();
+        String identityKey = identityAttribute();
+        sessionAttributes.put(identityKey, principal.get());
+        HttpSession loginSession = session(sessionAttributes);
+        var validator = new BoundLoginValidator(() -> loginSession, ignored -> gate);
+        ModelValidator sentinel = (ModelValidator) java.lang.reflect.Proxy.newProxyInstance(
+                LoginRoleSelectionLab.class.getClassLoader(), new Class<?>[] {ModelValidator.class},
+                (proxy, method, args) -> switch (method.getName()) {
+                    case "login" -> "hook-passed";
+                    case "equals" -> proxy == args[0];
+                    case "getAD_Client_ID" -> 0;
+                    default -> throw new AssertionError("Unexpected method: " + method.getName());
+                });
+
+        Class<?> unsafeClass = Class.forName("sun.misc.Unsafe");
+        var unsafeField = unsafeClass.getDeclaredField("theUnsafe");
+        unsafeField.setAccessible(true);
+        Object unsafe = unsafeField.get(null);
+        var engine = (ModelValidationEngine) unsafeClass.getMethod("allocateInstance", Class.class)
+                .invoke(unsafe, ModelValidationEngine.class);
+        var validators = new ArrayList<ModelValidator>();
+        validators.add(validator);
+        validators.add(sentinel);
+        setField(ModelValidationEngine.class, engine, "m_validators", validators);
+        setField(ModelValidationEngine.class, engine, "m_globalValidators", validators);
+        setField(ModelValidationEngine.class, null, "s_engine", engine);
+        Properties context = new Properties();
+        ServerContext.setCurrentInstance(context);
+        try {
+            Env.setContext(context, Env.AD_CLIENT_ID, 40);
+            Env.setContext(context, Env.AD_ROLE_ID, 20);
+            Env.setContext(context, Env.AD_USER_ID, 11);
+            Login login = new Login(context);
+            assertLogin(login, "Managed login denied");
+            Env.setContext(context, Env.AD_USER_ID, 10);
+            assertLogin(login, "hook-passed");
+            membership.set(Set.of());
+            assertLogin(login, "Managed login denied");
+            membership.set(Set.of(clientGroup));
+            assignment.set(false);
+            assertLogin(login, "Managed login denied");
+            assignment.set(true);
+            Env.setContext(context, Env.AD_CLIENT_ID, 41);
+            assertLogin(login, "Managed login denied");
+            Env.setContext(context, Env.AD_CLIENT_ID, 40);
+            sessionAttributes.remove(identityKey);
+            assertLogin(login, "Managed login denied");
+            principal.set(constructor.newInstance(identity, 40, Instant.now().plusSeconds(600)));
+            checkWebSessionFilter(principal.get(), gate, membership);
+            membership.set(Set.of(clientGroup));
+            checkJettySession(principal.get(), gate, membership);
+            System.out.println("TARGET_LOGIN_VALIDATION_HOOK_PASS");
+        } finally {
+            ServerContext.dispose();
+        }
+    }
+
+    private static void checkJettySession(EntraLoginCoordinator.Principal principal,
+            AdministrativeAccessGate gate, AtomicReference<Set<UUID>> membership) throws Exception {
+        var scheduler = new ManualScheduler();
+        var monitor = new AdministrativeSessionMonitor(
+                gate, principal.identity(), 20, 40, scheduler, System::nanoTime);
+        var server = new Server(new InetSocketAddress("127.0.0.1", 0));
+        var operationStarted = new CountDownLatch(1);
+        var releaseOperation = new CountDownLatch(1);
+        var completedAfterRevocation = new AtomicInteger();
+        var context = new ServletContextHandler(ServletContextHandler.SESSIONS);
+        context.setContextPath("/");
+        context.addFilter(new FilterHolder(new ManagedWebSessionFilter(30, 20)),
+                "/*", EnumSet.of(DispatcherType.REQUEST));
+        String identityKey = identityAttribute();
+        context.addServlet(new ServletHolder(new HttpServlet() {
+            private static final long serialVersionUID = 1L;
+            @Override
+            protected void doGet(HttpServletRequest request, HttpServletResponse response) {
+                if ("/setup".equals(request.getPathInfo())) {
+                    HttpSession session = request.getSession();
+                    var properties = new Properties();
+                    properties.setProperty(SessionContextListener.SERVLET_SESSION_ID, session.getId());
+                    Env.setContext(properties, Env.AD_USER_ID, 10);
+                    Env.setContext(properties, Env.AD_CLIENT_ID, 40);
+                    Env.setContext(properties, Env.AD_ROLE_ID, 20);
+                    session.setAttribute(identityKey, principal);
+                    session.setAttribute(SessionContextListener.SESSION_CTX, properties);
+                    ManagedWebSessionFilter.attach(session, principal, monitor, 20, 40);
+                    scheduler.runRefresh();
+                } else if ("/revoke".equals(request.getPathInfo())) {
+                    membership.set(Set.of());
+                    scheduler.runRefresh();
+                } else if ("/inflight".equals(request.getPathInfo())) {
+                    operationStarted.countDown();
+                    try {
+                        if (!releaseOperation.await(5, TimeUnit.SECONDS)) {
+                            throw new IllegalStateException("Fixture operation timed out");
+                        }
+                    } catch (InterruptedException failure) {
+                        Thread.currentThread().interrupt();
+                        throw new IllegalStateException("Fixture operation interrupted", failure);
+                    }
+                    if (membership.get().isEmpty()) completedAfterRevocation.incrementAndGet();
+                }
+                response.setStatus(200);
+            }
+        }), "/*");
+        server.setHandler(context);
+        try {
+            server.start();
+            int port = ((ServerConnector) server.getConnectors()[0]).getLocalPort();
+            var client = HttpClient.newBuilder().cookieHandler(new CookieManager()).build();
+            for (String path : new String[] {"/setup", "/work"}) {
+                var response = client.send(HttpRequest.newBuilder(
+                        URI.create("http://127.0.0.1:" + port + path)).GET().build(),
+                        HttpResponse.BodyHandlers.discarding());
+                if (response.statusCode() != 200) {
+                    throw new AssertionError("Unexpected Jetty status: " + response.statusCode());
+                }
+            }
+            var pending = client.sendAsync(HttpRequest.newBuilder(
+                    URI.create("http://127.0.0.1:" + port + "/inflight")).GET().build(),
+                    HttpResponse.BodyHandlers.discarding());
+            if (!operationStarted.await(5, TimeUnit.SECONDS)) {
+                throw new AssertionError("Operation did not start, HTTP status "
+                        + (pending.isDone() ? pending.get(1, TimeUnit.SECONDS).statusCode() : "pending"));
+            }
+            var revoked = client.send(HttpRequest.newBuilder(
+                    URI.create("http://127.0.0.1:" + port + "/revoke")).GET().build(),
+                    HttpResponse.BodyHandlers.discarding());
+            var denied = client.send(HttpRequest.newBuilder(
+                    URI.create("http://127.0.0.1:" + port + "/work")).GET().build(),
+                    HttpResponse.BodyHandlers.discarding());
+            releaseOperation.countDown();
+            if (revoked.statusCode() != 200 || denied.statusCode() != 403
+                    || pending.get(5, TimeUnit.SECONDS).statusCode() != 200
+                    || completedAfterRevocation.get() != 1) {
+                throw new AssertionError("Unexpected revocation or in-flight behavior");
+            }
+            System.out.println("TARGET_JETTY_SESSION_GUARD_PASS");
+            System.out.println("TARGET_JETTY_INFLIGHT_NOT_STOPPED");
+        } finally {
+            releaseOperation.countDown();
+            server.stop();
+            monitor.close();
+            scheduler.shutdownNow();
+        }
+    }
+
+    private static void checkWebSessionFilter(EntraLoginCoordinator.Principal principal,
+            AdministrativeAccessGate gate, AtomicReference<Set<UUID>> membership) throws Exception {
+        var attributes = new HashMap<String, Object>();
+        var context = new Properties();
+        context.setProperty(SessionContextListener.SERVLET_SESSION_ID, "fixture-session");
+        Env.setContext(context, Env.AD_USER_ID, 10);
+        Env.setContext(context, Env.AD_CLIENT_ID, 40);
+        Env.setContext(context, Env.AD_ROLE_ID, 20);
+        attributes.put(SessionContextListener.SESSION_CTX, context);
+        attributes.put(identityAttribute(), principal);
+        HttpSession session = session(attributes);
+        HttpServletRequest request = (HttpServletRequest) java.lang.reflect.Proxy.newProxyInstance(
+                LoginRoleSelectionLab.class.getClassLoader(), new Class<?>[] {HttpServletRequest.class},
+                (proxy, method, args) -> {
+                    if ("getSession".equals(method.getName())) return session;
+                    throw new AssertionError("Unexpected request call: " + method.getName());
+                });
+        var status = new AtomicInteger();
+        HttpServletResponse response = (HttpServletResponse) java.lang.reflect.Proxy.newProxyInstance(
+                LoginRoleSelectionLab.class.getClassLoader(), new Class<?>[] {HttpServletResponse.class},
+                (proxy, method, args) -> {
+                    if ("sendError".equals(method.getName())) { status.set((int) args[0]); return null; }
+                    throw new AssertionError("Unexpected response call: " + method.getName());
+                });
+        var passed = new AtomicInteger();
+        FilterChain chain = (req, res) -> passed.incrementAndGet();
+        var filter = new ManagedWebSessionFilter(30, 20);
+        filter.doFilter(request, response, chain);
+        if (status.get() != 403 || passed.get() != 0) throw new AssertionError("Missing monitor allowed");
+        var scheduler = new ManualScheduler();
+        try (var monitor = new AdministrativeSessionMonitor(
+                gate, principal.identity(), 20, 40, scheduler, System::nanoTime)) {
+            ManagedWebSessionFilter.attach(session, principal, monitor, 20, 40);
+            scheduler.runRefresh();
+            status.set(0);
+            filter.doFilter(request, response, chain);
+            if (status.get() != 0 || passed.get() != 1) throw new AssertionError("Valid session denied");
+            Env.setContext(context, Env.AD_USER_ID, 11);
+            filter.doFilter(request, response, chain);
+            if (status.get() != 403 || passed.get() != 1) throw new AssertionError("Wrong user allowed");
+            Env.setContext(context, Env.AD_USER_ID, 10);
+            Env.setContext(context, Env.AD_CLIENT_ID, 41);
+            status.set(0);
+            filter.doFilter(request, response, chain);
+            if (status.get() != 403 || passed.get() != 1) throw new AssertionError("Wrong client allowed");
+            Env.setContext(context, Env.AD_CLIENT_ID, 40);
+            attributes.remove(identityAttribute());
+            status.set(0);
+            filter.doFilter(request, response, chain);
+            if (status.get() != 403 || passed.get() != 1) throw new AssertionError("Missing identity allowed");
+            attributes.put(identityAttribute(), principal);
+            attributes.remove(SessionContextListener.SESSION_CTX);
+            status.set(0);
+            filter.doFilter(request, response, chain);
+            if (status.get() != 403 || passed.get() != 1) throw new AssertionError("Missing context allowed");
+            attributes.put(SessionContextListener.SESSION_CTX, context);
+            membership.set(Set.of());
+            scheduler.runRefresh();
+            status.set(0);
+            filter.doFilter(request, response, chain);
+            if (status.get() != 403 || passed.get() != 1) throw new AssertionError("Revoked session allowed");
+        } finally {
+            scheduler.shutdownNow();
+        }
+        System.out.println("TARGET_WEB_SESSION_FILTER_PASS");
+    }
+
+    private static String identityAttribute() throws Exception {
+        var field = VerifiedWebIdentity.class.getDeclaredField("ATTRIBUTE");
+        field.setAccessible(true);
+        return (String) field.get(null);
+    }
+
+    private static HttpSession session(HashMap<String, Object> attributes) {
+        return (HttpSession) java.lang.reflect.Proxy.newProxyInstance(
+                LoginRoleSelectionLab.class.getClassLoader(), new Class<?>[] {HttpSession.class},
+                (proxy, method, args) -> switch (method.getName()) {
+                    case "getId" -> "fixture-session";
+                    case "getAttribute" -> attributes.get((String) args[0]);
+                    case "setAttribute" -> { attributes.put((String) args[0], args[1]); yield null; }
+                    case "removeAttribute" -> { attributes.remove((String) args[0]); yield null; }
+                    default -> throw new AssertionError("Unexpected session call: " + method.getName());
+                });
+    }
+
+    private static final class ManualScheduler extends ScheduledThreadPoolExecutor {
+        private final ManualFuture future = new ManualFuture();
+        private Runnable action;
+        ManualScheduler() { super(1); }
+        @Override public ScheduledFuture<?> scheduleAtFixedRate(Runnable command, long delay,
+                long period, TimeUnit unit) { action = command; return future; }
+        void runRefresh() { action.run(); }
+    }
+
+    private static final class ManualFuture implements ScheduledFuture<Object> {
+        private boolean cancelled;
+        @Override public boolean cancel(boolean interrupt) { cancelled = true; return true; }
+        @Override public boolean isCancelled() { return cancelled; }
+        @Override public boolean isDone() { return cancelled; }
+        @Override public Object get() { throw new UnsupportedOperationException(); }
+        @Override public Object get(long timeout, TimeUnit unit) { throw new UnsupportedOperationException(); }
+        @Override public long getDelay(TimeUnit unit) { return 0; }
+        @Override public int compareTo(Delayed other) { return 0; }
+    }
+
+    private static void assertLogin(Login login, String expected) {
+        String actual = login.validateLogin(new KeyNamePair(0, "fixture"));
+        if (!expected.equals(actual)) {
+            throw new AssertionError("Unexpected login validation result: " + actual);
         }
     }
 

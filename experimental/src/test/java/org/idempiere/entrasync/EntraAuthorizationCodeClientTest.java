@@ -24,6 +24,10 @@ import java.util.concurrent.atomic.AtomicReference;
 import javax.net.ssl.KeyManagerFactory;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.TrustManagerFactory;
+import javax.servlet.http.HttpSession;
+
+import org.adempiere.util.ServerContext;
+import org.compiere.util.Env;
 
 import com.nimbusds.jose.JWSAlgorithm;
 import com.nimbusds.jose.JWSHeader;
@@ -193,6 +197,60 @@ public final class EntraAuthorizationCodeClientTest {
                     throw new AssertionError("Unexpected server-side principal");
                 }
                 expectFailure(() -> coordinator.complete(connection, SESSION, callback.state(), "fixture-code"));
+
+                var attributes = new HashMap<String, Object>();
+                HttpSession session = (HttpSession) java.lang.reflect.Proxy.newProxyInstance(
+                        EntraAuthorizationCodeClientTest.class.getClassLoader(), new Class<?>[] {HttpSession.class},
+                        (proxy, method, arguments) -> switch (method.getName()) {
+                            case "getId" -> SESSION;
+                            case "getAttribute" -> attributes.get((String) arguments[0]);
+                            case "setAttribute" -> {
+                                attributes.put((String) arguments[0], arguments[1]);
+                                yield null;
+                            }
+                            case "removeAttribute" -> {
+                                attributes.remove((String) arguments[0]);
+                                yield null;
+                            }
+                            default -> throw new AssertionError("Unexpected session call");
+                        });
+                challenge = transactions.begin(connection, SESSION, TENANT, CLIENT, REDIRECT);
+                expected.set(challenge);
+                var webCallback = challenge;
+                var webPrincipal = VerifiedWebIdentity.complete(session, connection, coordinator,
+                        webCallback.state(), "fixture-code");
+                if (VerifiedWebIdentity.get(session) != webPrincipal || webPrincipal.identity().userId() != 10) {
+                    throw new AssertionError("Verified identity not retained in server-side session");
+                }
+                UUID systemGroup = UUID.fromString("00000000-0000-0000-0000-000000000004");
+                UUID clientGroup = UUID.fromString("00000000-0000-0000-0000-000000000005");
+                try (var sql = connection.createStatement()) {
+                    sql.executeUpdate("UPDATE adempiere.ad_user_roles SET isactive='Y' WHERE ad_user_id=10");
+                }
+                var bindings = new IdentityBindingRepository();
+                var roles = new BoundRoleRepository();
+                var webGate = new AdministrativeAccessGate(webPrincipal.identity(), systemGroup, clientGroup,
+                        20, 30, 40, (person, groups) -> Set.of(systemGroup),
+                        (person, clientId) -> bindings.isCurrentBinding(connection, person, clientId),
+                        (person, managed, role, roleClient) ->
+                                roles.isAssigned(connection, person, managed, role, roleClient), System::nanoTime);
+                var loginValidator = new BoundLoginValidator(() -> session, ignored -> webGate);
+                var context = new java.util.Properties();
+                ServerContext.setCurrentInstance(context);
+                try {
+                    Env.setContext(context, Env.AD_CLIENT_ID, 0);
+                    if (loginValidator.login(0, 20, 10) != null
+                            || loginValidator.login(0, 20, 11) == null) {
+                        throw new AssertionError("Callback identity was not enforced at login");
+                    }
+                } finally {
+                    ServerContext.dispose();
+                }
+                expectFailure(() -> VerifiedWebIdentity.complete(session, connection, coordinator,
+                        webCallback.state(), "fixture-code"));
+                if (VerifiedWebIdentity.get(session) != null) {
+                    throw new AssertionError("Failed callback retained a previous session identity");
+                }
 
                 mode.set("unbound");
                 challenge = transactions.begin(connection, SESSION, TENANT, CLIENT, REDIRECT);

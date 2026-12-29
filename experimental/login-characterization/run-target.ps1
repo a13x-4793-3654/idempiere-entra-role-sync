@@ -34,13 +34,18 @@ try {
     }
     if (-not $ready) { throw 'Isolated PostgreSQL did not become ready' }
 
-    $command = 'javac -Xlint:all,-path -Werror -cp "plugins/*" LoginRoleSelectionLab.java' +
-        ' && timeout 40s java -cp ".:plugins/*" LoginRoleSelectionLab'
+    $command = 'mkdir -p /tmp/lab /tmp/classes && ' +
+        '(cd /tmp/lab && jar xf /opt/idempiere/plugins/org.idempiere.ui.sso.oidc_13.0.0.202603090043.jar lib) && ' +
+        'javac -Xlint:all,-path -Werror -cp "plugins/*:plugins/org.adempiere.ui.zk_13.0.0.202603090043:/tmp/lab/lib/*" -d /tmp/classes /tmp/main/*.java /tmp/integration/*.java LoginRoleSelectionLab.java' +
+        ' && timeout 40s java -cp "/tmp/classes:plugins/*:plugins/org.adempiere.ui.zk_13.0.0.202603090043:/tmp/lab/lib/*" LoginRoleSelectionLab'
     Invoke-Docker create --pull never --name $runner --network $network --memory 512m `
         --cpus 1 --pids-limit 128 --entrypoint sh $target -c $command
     $runnerCreated = $true
     Invoke-Docker cp (Join-Path $PSScriptRoot 'LoginRoleSelectionLab.java') `
         "${runner}:/opt/idempiere/LoginRoleSelectionLab.java"
+    Invoke-Docker cp (Join-Path $PSScriptRoot '..\src\main\java\org\idempiere\entrasync') "${runner}:/tmp/main"
+    Invoke-Docker cp (Join-Path $PSScriptRoot '..\idempiere\src\main\java\org\idempiere\entrasync') `
+        "${runner}:/tmp/integration"
     Invoke-Docker start -a $runner
     $exitCode = & docker inspect $runner --format '{{.State.ExitCode}}'
     if ($LASTEXITCODE -ne 0 -or $exitCode -ne '0') { throw 'Target login role lab failed' }
